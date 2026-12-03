@@ -188,7 +188,14 @@ def main():
             "hardCheck": check,
         }
 
-    all_weeks = sorted(union_weeks)
+    # 全局 weeks 只保留「至少一家店该周有数据」的周：
+    # 否则横轴会出现整列空白（2026-08-02 全店无数据，柱子是空的）
+    data_weeks = set()
+    for _sh in shops_out:
+        for _r in _sh.get("series") or []:
+            if _r.get("oldPct") is not None:
+                data_weeks.add(_r.get("d"))
+    all_weeks = [w for w in sorted(union_weeks) if w in data_weeks]
     out = {
         "generatedAt": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "source": {

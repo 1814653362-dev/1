@@ -25,6 +25,12 @@
   margin-left:3px;}
 .ar-kpi span{display:block;font-size:11.5px;color:var(--ar-soft);margin-top:3px;}
 .ar-kpi.warn b{color:var(--ar-red);}
+/* 库龄占比目标：并进 KPI 网格后与普通指标同款，多一行小字（目标线 · 达标数） */
+.ar-kpi.crit u{display:block;text-decoration:none;font-size:11.5px;color:var(--ar-mute);
+  margin-top:4px;font-variant-numeric:tabular-nums;}
+.ar-kpi.crit.ok b{color:#2f855a;}
+.ar-kpi.crit.bad b{color:var(--ar-red);}
+.ar-kpis .ar-kpi{min-height:64px;}
 
 /* 页面卡片（§8.1） */
 .ar-card{background:#ffffff;border:1px solid rgba(15,23,42,.08);border-radius:14px;
@@ -38,6 +44,14 @@
   box-shadow:0 1px 2px rgba(15,23,42,.04),0 8px 24px rgba(15,23,42,.06),
     inset 0 1px 0 rgba(255,255,255,.9);}
 .ar-wrap table{width:max-content;min-width:100%;border-collapse:collapse;font-size:13px;}
+/* ★ 站内 FBA 卡内的明细表按内容宽度排版：
+   站内 #lv1WhLayer #whFbaByShop table{width:100%} 优先级更高，会把 20 列的 SPU 明细表压扁，
+   「断货风险」列被挤成一列竖字（2026-11-05 小丁截图）。这里覆盖回 max-content，
+   表格超宽时由 .ar-tblwrap 横向滚动承载；合格指标表保持按内容宽度。 */
+#lv1WhLayer #whFbaByShop .ar-wrap table{width:max-content;min-width:100%;}
+#lv1WhLayer #whFbaByShop .ar-wrap table.ar-crit{width:auto;min-width:0;}
+#lv1WhLayer #whFbaByShop .ar-wrap td.adv{white-space:normal;max-width:280px;min-width:200px;}
+#lv1WhLayer #whFbaByShop .ar-wrap th[data-k="adv"]{max-width:280px;min-width:200px;}
 .ar-wrap th,.ar-wrap td{text-align:center;white-space:nowrap;padding:9px 10px;
   border-bottom:1px solid var(--ar-line);font-variant-numeric:tabular-nums;}
 .ar-wrap th{position:sticky;top:0;z-index:2;font-size:12px;font-weight:600;
@@ -47,12 +61,88 @@
 .ar-wrap td.l b{font-weight:700;}
 /* 库龄变化列：双数 + 百分比，限宽不换行 */
 .ar-wrap td.chg{font-weight:600;max-width:132px;overflow:hidden;text-overflow:ellipsis;}
+/* ★ 窄列保护（2026-11-05 小丁截图：断货风险/判定列被挤成竖排单字）：
+   表格是 width:max-content，但左侧 SPU 锁定列 + 右侧「建议」长文本会把中间窄列压扁，
+   表头「断货风险」被压成一列一个字。这里给这几列定下最小宽度，宁可出横向滚动也不压字。
+   表头用 data-k，明细单元格用 data-c（渲染器同一份列名，两边对得上）。 */
+.ar-wrap th[data-k="judge"],.ar-wrap td[data-c="judge"]{min-width:128px;white-space:nowrap;}
+.ar-wrap th[data-k="risk"],.ar-wrap td[data-c="risk"]{min-width:76px;white-space:nowrap;}
+.ar-wrap th[data-k="op"],.ar-wrap td[data-c="op"]{min-width:60px;white-space:nowrap;}
+.ar-wrap th[data-k="m30"],.ar-wrap td[data-c="m30"],
+.ar-wrap th[data-k="td"],.ar-wrap td[data-c="td"],
+.ar-wrap th[data-k="tt"],.ar-wrap td[data-c="tt"],
+.ar-wrap th[data-k="cd"],.ar-wrap td[data-c="cd"],
+.ar-wrap th[data-k="trq"],.ar-wrap td[data-c="trq"],
+.ar-wrap th[data-k="avail"],.ar-wrap td[data-c="avail"],
+.ar-wrap th[data-k="stock"],.ar-wrap td[data-c="stock"]{min-width:80px;white-space:nowrap;}
+/* 建议列不要无限吃宽：它一宽就把右边的窄列挤扁（2026-11-05 修） */
+.ar-wrap th[data-k="adv"],.ar-wrap td[data-c="adv"]{max-width:260px;min-width:200px;}
 .ar-wrap tbody tr:hover{background:rgba(13,59,92,.08);}
 .ar-wrap td.adv{text-align:left;white-space:normal;min-width:200px;max-width:280px;
   font-weight:400;font-size:12px;color:var(--ar-ink);}
+/* ---------- 季节性备货提示（2026-11-05） ---------- */
+.ar-wrap .ar-empty{padding:26px;text-align:center;color:var(--ar-mute);font-size:12.5px;}
+.ar-wrap .ar-skpis{margin:0 0 10px;}
+.ar-wrap table.ar-season td.adv{text-align:left;white-space:normal;min-width:260px;max-width:340px;
+  font-weight:400;font-size:12px;color:var(--ar-ink);}
+.ar-wrap table.ar-season td[data-c]{text-align:center;}
+
 /* 合格指标表：行数少，整表铺开，不出内滚动条 */
 .ar-wrap .ar-critwrap{max-height:none;}
 .ar-wrap table.ar-crit td:first-child{font-weight:600;color:var(--ar-ink);}
+/* ---------- 库龄占比目标（紧凑卡，2026-11-05 小丁：整合进指标区，去掉独立表） ---------- */
+.ar-critbox{margin-top:10px;background:#fff;border:1px solid rgba(15,23,42,.08);border-radius:14px;
+  padding:14px 16px;box-shadow:0 1px 2px rgba(15,23,42,.04),0 8px 24px rgba(15,23,42,.06),
+  inset 0 1px 0 rgba(255,255,255,.9);}
+.ar-critbox-hd{font-size:12.5px;font-weight:700;color:var(--ar-soft);margin-bottom:10px;
+  display:flex;align-items:baseline;gap:8px;}
+.ar-critbox-hd span{font-weight:400;color:var(--ar-mute);font-size:11.5px;}
+.ar-critbox-bd{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px;}
+.ar-critbox-r{background:#f8fafc;border:1px solid rgba(15,23,42,.08);border-radius:10px;padding:10px 12px;
+  display:flex;flex-direction:column;gap:2px;}
+.ar-critbox-r .l{font-size:11.5px;color:var(--ar-soft);}
+.ar-critbox-r b{font-size:19px;font-weight:700;color:var(--ar-blue);font-variant-numeric:tabular-nums;line-height:1.25;}
+.ar-critbox-r i{font-style:normal;font-size:11.5px;color:var(--ar-mute);}
+.ar-critbox-r u{text-decoration:none;font-size:11.5px;color:var(--ar-soft);font-variant-numeric:tabular-nums;}
+.ar-critbox-r.ok b{color:#2f855a;}
+.ar-critbox-r.bad b{color:var(--ar-red);}
+
+/* ---------- 旺季备货·滑动窗口（2026-11-05 小丁：滑动展示 SPU 和图片） ---------- */
+.ar-swin-hd{display:flex;align-items:baseline;gap:10px;margin:0 0 12px;flex-wrap:wrap;}
+.ar-swin-hd b{font-size:13.5px;font-weight:700;color:var(--ar-ink);}
+.ar-swin-hd span{font-size:11.5px;color:var(--ar-mute);}
+.ar-swin-pend{margin:-6px 0 12px;font-size:11.5px;color:var(--ar-mute);line-height:1.6;}
+.ar-swin{display:flex;gap:12px;overflow-x:auto;overflow-y:hidden;padding:2px 2px 10px;
+  scroll-snap-type:x proximity;}
+.ar-swin::-webkit-scrollbar{height:8px;}
+.ar-swin::-webkit-scrollbar-thumb{background:#d7dee6;border-radius:8px;}
+.ar-swin::-webkit-scrollbar-track{background:#f1f5f9;border-radius:8px;}
+.ar-swin-c{flex:0 0 168px;scroll-snap-align:start;background:#fff;border:1px solid rgba(15,23,42,.08);
+  border-radius:12px;padding:10px;box-shadow:0 1px 2px rgba(15,23,42,.04),0 6px 16px rgba(15,23,42,.05);}
+.ar-swin-c.risk{border-color:rgba(200,16,46,.24);}
+.ar-swin-img{width:100%;aspect-ratio:1/1;border-radius:8px;overflow:hidden;background:#f1f5f9;
+  display:flex;align-items:center;justify-content:center;}
+.ar-swin-img img{width:100%;height:100%;object-fit:cover;display:block;}
+.ar-swin-noimg{font-size:11px;color:var(--ar-mute);}
+.ar-swin-b{margin-top:8px;font-size:13px;font-weight:700;color:var(--ar-ink);}
+.ar-swin-s{margin-top:2px;font-size:11.5px;color:var(--ar-soft);}
+.ar-swin-g{margin-top:6px;font-size:12px;color:var(--ar-soft);}
+.ar-swin-g b{font-size:16px;color:var(--ar-ink);font-variant-numeric:tabular-nums;}
+.ar-swin-y{margin-top:2px;font-size:11.5px;color:var(--ar-mute);}
+.ar-swin-y b{font-size:13.5px;color:var(--ar-ink);font-variant-numeric:tabular-nums;}
+.ar-swin-z{margin-top:2px;font-size:11.5px;color:var(--ar-mute);}
+/* 25春夏 / 26春夏 并排两列（2026-11-05 小丁） */
+.ar-swin-2col{display:grid;grid-template-columns:1fr 1fr;gap:0 8px;margin-top:7px;}
+.ar-swin-2col>div{margin-top:0;min-width:0;}
+.ar-swin-2col span{display:block;font-size:11px;line-height:1.3;color:var(--ar-soft);}
+.ar-swin-2col b{display:block;font-size:16px;line-height:1.25;color:var(--ar-ink);font-variant-numeric:tabular-nums;}
+.ar-swin-2col i{font-style:normal;font-size:11px;color:var(--ar-soft);margin-left:2px;}
+/* 2026-11-09 小丁：旺季月均改为每年单独算 → 每列下面一行自己的月均 */
+.ar-swin-2col u.ar-swin-m{display:block;text-decoration:none;font-size:11px;line-height:1.35;
+  color:var(--ar-mute);margin-top:1px;font-variant-numeric:tabular-nums;}
+/* KPI 条挪进 hero 左半区（2026-11-05 小丁：左边数字指标、右边扇形图各占一半） */
+#lv1WhLayer .fm-hero-l .ar-wrap{margin-top:20px;}
+
 
 /* 徽标 pill（§8.4） */
 .ar-tag{display:inline-block;padding:3px 9px;border-radius:999px;font-size:12px;
@@ -68,31 +158,94 @@
 .ar-wrap ul.ar-notes{margin:6px 0 0 18px;padding:0;font-size:12px;color:var(--ar-ink);}
 .ar-wrap ul.ar-notes li{margin:4px 0;}
 
+/* 判定分布条：可点击联动下方 SPU 表（2026-11-03 小丁要求） */
+.ar-wrap .ar-jseg{cursor:pointer;}
+.ar-wrap .ar-jseg:hover rect{opacity:.82;}
+.ar-wrap .ar-jseg:hover text{text-decoration:underline;}
+.ar-wrap .ar-jseg.on rect{stroke:#16212e;stroke-width:2;stroke-dasharray:none;}
+.ar-wrap .ar-jseg:focus{outline:none;}
+.ar-wrap .ar-jseg:focus rect{stroke:#16212e;stroke-width:2;}
+/* 筛选条：判定分布点击后的当前筛选状态 + 显示全部 */
+.ar-wrap .ar-fbar{display:none;align-items:center;gap:10px;margin:0 0 8px;
+  font-size:12px;color:var(--ar-soft);}
+.ar-wrap .ar-fbar.on{display:flex;}
+.ar-wrap .ar-fbar b{color:var(--ar-ink);font-weight:700;}
+.ar-wrap .ar-fclear{height:24px;padding:0 12px;border:1px solid rgba(15,23,42,.14);
+  border-radius:7px;background:#fff;color:var(--ar-blue);font-size:12px;font-weight:600;
+  cursor:pointer;}
+.ar-wrap .ar-fclear:hover{background:#eef4fa;}
+
 /* 图例 */
 .ar-legend{display:flex;gap:14px;flex-wrap:wrap;font-size:11.5px;color:var(--ar-soft);
   margin-top:6px;}
 .ar-legend i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:5px;}
 .ar-wrap svg{display:block;width:100%;height:auto;}
 
-/* 站点模块入口块（页面内） */
-.ar-entry{display:flex;align-items:center;gap:14px;flex-wrap:wrap;
-  background:#ffffff;border:1px solid rgba(15,23,42,.08);border-radius:14px;
-  padding:14px 16px;margin:0 0 10px;
-  box-shadow:0 1px 2px rgba(15,23,42,.04),0 8px 24px rgba(15,23,92,.06),
+/* ---------- 2026-11-03 18:30 版改：横向滚动锁定 SPU 列 + 断货风险行高亮 ----------
+   2026-11-04：删「品名」列，只剩 SPU 一列锁定 */
+.ar-wrap td.pin1{position:sticky;left:0;z-index:1;background:#fff;
+  width:120px;min-width:120px;max-width:120px;overflow:hidden;text-overflow:ellipsis;}
+.ar-wrap th.pin1{position:sticky;left:0;z-index:4;background:#eff6ff;}
+.ar-wrap tbody tr:hover td.pin1{background:#eef4fa;}
+.ar-wrap tbody tr.risk td{background:#fff5f5;}
+.ar-wrap tbody tr.risk td.pin1{background:#fff5f5;}
+.ar-wrap tbody tr.risk:hover td{background:#fdecec;}
+
+/* ---------- 2026-11-04 版改：可售库存筛选条 + 表头排序指示 ----------
+   筛选条复用 .ar-fbar 视觉；.ar-fbar2 常驻（.ar-fbar 是判定筛选状态条，有筛选才显示） */
+.ar-wrap .ar-fbar2{display:flex;align-items:center;gap:8px;margin:0 0 8px;flex-wrap:wrap;
+  font-size:12px;color:var(--ar-soft);}
+.ar-wrap .ar-flabel{font-size:11.5px;color:var(--ar-mute);}
+.ar-wrap .ar-fchip{height:24px;padding:0 12px;border:1px solid rgba(15,23,42,.14);
+  border-radius:7px;background:#fff;color:var(--ar-blue);font-size:12px;font-weight:600;
+  cursor:pointer;}
+.ar-wrap .ar-fchip:hover{background:#eef4fa;}
+.ar-wrap .ar-fchip.on{background:#0d3b5c;border-color:#0d3b5c;color:#fff;}
+.ar-wrap .ar-fstate{font-size:12px;color:var(--ar-soft);}
+.ar-wrap .ar-fstate b{color:var(--ar-ink);font-weight:700;}
+/* 表头可点排序：右侧 ▲/▼ 指示当前方向（无指示＝原序） */
+.ar-wrap th[data-k]{cursor:pointer;user-select:none;}
+.ar-wrap th[data-k]:hover{background:#dbeafe;color:var(--ar-blue);}
+.ar-wrap th .ar-sort{margin-left:4px;font-size:11px;color:var(--ar-blue);}
+
+/* ---------- 13 周五段柱色块 hover 气泡 ----------
+   2026-11-04 版曾加过 hover 放大 + 焦点框；2026-11-09 小丁反馈
+   「库龄结构的动画怎么加了个框？动画突然出了问题」→ 放大与描边框全部撤掉：
+     ① .ar-wk-seg 的 :hover / .on 不再 scale（柱子不再变形跳动）；
+     ② .ar-wk-fx 的描边去掉（不再出现方框），只保留同色覆盖；
+     ③ 极细段照样能命中：命中判定走几何坐标（BASEGRAB），不靠肉眼找那 0.4px，
+        命中后气泡给真实值（该段双数 + 占比 + 较 N 天前）。 */
+.ar-wrap .ar-wk-seg{transition:transform .16s ease;transform-box:fill-box;
+  transform-origin:50% 100%;cursor:pointer;}
+.ar-wrap .ar-wk-seg:hover{transform:none;
+  filter:drop-shadow(0 4px 8px rgba(13,59,92,.32));}
+.ar-wrap .ar-wk-seg.on{transform:none;
+  filter:drop-shadow(0 4px 8px rgba(13,59,92,.32));}
+.ar-wrap .ar-wk-fx{fill-opacity:.92;stroke:none;
+  pointer-events:none;}
+
+
+/* ---------- 2026-11-04 站点 FBA 库存卡内嵌（报告整合进「FBA 库存 · 按店铺」） ---------- */
+#fmAgeWeek{margin:0 0 10px;}
+#fmAgeWeek .ar-legend{margin-top:8px;}
+#fmAgeDetail .ar-card{margin:0 0 10px;}
+#fmAgeDetail .ar-tblwrap{max-height:520px;}
+
+/* 柱色块 hover 气泡（§6 浅色玻璃）：挂在 body 上，fixed 跟随鼠标 */
+.ar-wk-tip{position:fixed;z-index:100003;display:none;pointer-events:none;
+  background:rgba(255,255,255,.93);color:#16212e;
+  -webkit-backdrop-filter:blur(20px) saturate(180%);backdrop-filter:blur(20px) saturate(180%);
+  border:1px solid rgba(13,59,92,.28);border-radius:12px;padding:11px 15px;
+  font-size:13px;box-shadow:0 18px 44px rgba(15,23,42,.26),0 2px 6px rgba(15,23,42,.10),
     inset 0 1px 0 rgba(255,255,255,.9);}
-.ar-entry-hd{display:flex;align-items:baseline;gap:8px;}
-.ar-entry-hd b{font-size:13px;font-weight:700;color:var(--ar-blue);}
-.ar-entry-hd span{font-size:11.5px;color:var(--ar-soft);}
-.ar-entry-kpis{display:flex;gap:18px;flex-wrap:wrap;margin-left:auto;}
-.ar-entry-kpis div{text-align:right;}
-.ar-entry-kpis b{display:block;font-size:16px;font-weight:700;color:var(--ar-blue);
-  font-variant-numeric:tabular-nums;line-height:1.3;}
-.ar-entry-kpis b i{font-style:normal;font-size:11.5px;font-weight:400;color:var(--ar-soft);
-  margin-left:2px;}
-.ar-entry-kpis span{display:block;font-size:11px;color:var(--ar-mute);margin-top:2px;}
-.ar-open-btn{height:28px;padding:0 14px;border:1px solid #e6ebf0;border-radius:8px;
-  background:#0d3b5c;color:#fff;font-size:12.5px;font-weight:600;cursor:pointer;}
-.ar-open-btn:hover{background:#134c73;}
+.ar-wk-tip .at-hd{display:flex;align-items:baseline;justify-content:space-between;gap:12px;
+  margin-bottom:5px;padding-bottom:5px;border-bottom:1px solid rgba(15,23,42,.12);}
+.ar-wk-tip .at-hd b{font-size:14px;font-weight:700;color:#0d3b5c;}
+.ar-wk-tip .at-hd span{font-size:12px;color:#5c6b7a;font-variant-numeric:tabular-nums;}
+.ar-wk-tip .at-r{display:flex;justify-content:space-between;gap:22px;line-height:1.9;}
+.ar-wk-tip .at-r span{font-size:12.5px;color:#5c6b7a;white-space:nowrap;}
+.ar-wk-tip .at-r b{font-size:14.5px;font-weight:700;color:#16212e;font-variant-numeric:tabular-nums;white-space:nowrap;}
+.ar-wk-tip .at-r b i{font-style:normal;font-size:11px;font-weight:400;color:#97a4b0;margin-left:2px;}
 
 /* 报告弹窗：§6 浅色玻璃 token */
 .ar-modal{position:fixed;z-index:100002;left:50%;top:50%;transform:translate(-50%,-50%);

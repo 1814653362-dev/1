@@ -5,7 +5,7 @@
 结构：{ ageBands:[5], weeks:[全周历], shops:[{sid,name,weeks[],series[{d,bands[5],total,old,oldPct,qty,spuCount}]}],
         shopsMeta:{sid:{...hardCheck}} }
 
-形态（2026-11-02 用户要求；11-02 主管复核后补 5 处；11-03 用户三点反馈再改）：
+形态（2026-11-02 小丁要求；11-02 主管复核后补 5 处；11-03 小丁三点反馈再改）：
   · 每店一行 = 13 周五色堆叠柱（横向 13 根柱，五段色自下而上堆叠）
   · **不设段切换按钮**：库龄段筛选整条删掉，模块只剩图表本身
   · 可切店：点行首店名 → 切到页面顶部的店铺筛选（走原有 fm-chip 点击，不新增流程）
@@ -50,8 +50,10 @@ CSS = """/* ===== 店级库龄结构趋势·样式（2026-11-02） ===== */
 #lv1WhLayer .fm-aget-name:hover{text-decoration:underline;}
 #lv1WhLayer .fm-aget-max{font-size:11.5px;font-weight:400;color:#5c6b7a;font-variant-numeric:tabular-nums;margin-left:auto;}
 #lv1WhLayer .fm-aget-svg{display:block;width:100%;height:auto;overflow:visible;}
-#lv1WhLayer .fm-aget-svg rect.fm-aget-seg{cursor:pointer;}
-#lv1WhLayer .fm-aget-svg rect.fm-aget-seg:hover{filter:brightness(.9);}
+#lv1WhLayer .fm-aget-svg rect.fm-aget-seg{cursor:pointer;transition:transform .16s ease;
+  transform-box:fill-box;transform-origin:50% 100%;}
+#lv1WhLayer .fm-aget-svg rect.fm-aget-seg:hover{transform:scale(1.12);
+  filter:drop-shadow(0 3px 6px rgba(13,59,92,.35));}
 #lv1WhLayer .fm-aget-axis{display:flex;margin-top:0;padding:0 17px;}
 #lv1WhLayer .fm-aget-axis span{flex:1 1 0;text-align:center;font-size:11px;color:#97a4b0;
   font-variant-numeric:tabular-nums;white-space:nowrap;}
@@ -108,6 +110,9 @@ JS = r"""  /* ===== 店级库龄结构趋势·交互（2026-11-02） ===== */
     var KEY  = ["0-90天","91-180天","181-270天","271-365天","365天以上"];
     var BAD  = [false,false,false,true,true];
     var host = document.getElementById("whFbaByShop");
+    /* 报告店（1店）：13 周五段图由「库龄库存报告」接管，这里不再画第二份 */
+    var REPORT_SIDS = ["13120","6574","13306","18538","16907"];
+    function isArShop(s){ return REPORT_SIDS.indexOf(String(s)) >= 0; }
     var VW = 1120, PLOT = 96, BARW = 26;
 
     function esc(s){
@@ -141,6 +146,32 @@ JS = r"""  /* ===== 店级库龄结构趋势·交互（2026-11-02） ===== */
       return null;
     }
     function isEmpty(r){ return !r || r.oldPct == null; }
+    /* 参照周：以被指的那一周为锚，往前找日期最接近（该周 − N 天）的周点；
+       实际差值在 ±10 天以内、且确实更早，才算数；否则没有参照周 */
+    function dnum(s){
+      /* 不用正则：避免源码里的反斜杠在注入过程中被吃掉 */
+      var p = String(s || "").split("-");
+      if(p.length !== 3) return null;
+      var y = Number(p[0]), mo = Number(p[1]), dd = Number(p[2]);
+      if(!y || !mo || !dd) return null;
+      var t = Date.UTC(y, mo - 1, dd);
+      return isFinite(t) ? t : null;
+    }
+    function refWeek(sh, w, days){
+      var anchor = dnum(w);
+      if(anchor === null) return null;
+      var best = null, bestAbs = Infinity, i;
+      for(i=0;i<sh.weeks.length;i++){
+        var dt = dnum(sh.weeks[i]);
+        if(dt === null) continue;
+        var diff = Math.round((anchor - dt) / 86400000);   /* 参照周比锚点早多少天 */
+        if(diff <= 0) continue;                            /* 必须更早 */
+        var ad = Math.abs(diff - days);
+        if(ad < bestAbs){ bestAbs = ad; best = {i:i, d:sh.weeks[i], diff:diff}; }
+      }
+      if(!best || bestAbs > 10) return null;
+      return best;
+    }
 
     /* ---------- 柱 ---------- */
     function rowSVG(sh){
@@ -170,16 +201,21 @@ JS = r"""  /* ===== 店级库龄结构趋势·交互（2026-11-02） ===== */
         r = recOf(sh, ws[i]);
         if(isEmpty(r)) continue;
         var x = i * slot + (slot - bw) / 2;
-        var acc = 0;
+        var acc = 0, segs = [];
         for(k=0;k<5;k++){
           v = Number(r.bands[k]) || 0;
           if(v <= 0) continue;
           var h = Math.max((v / max) * PLOT, 2);
           var y = PLOT - acc - h;
-          s += '<rect class="fm-aget-seg" data-sid="' + esc(sh.sid) + '" data-band="' + k + '" data-i="' + i + '"'
-             + ' data-w="' + esc(ws[i]) + '" x="' + x.toFixed(1) + '" y="' + y.toFixed(1) + '"'
-             + ' width="' + bw.toFixed(1) + '" height="' + h.toFixed(1) + '" fill="' + ACOL[k] + '"/>';
+          segs.push({k:k, y:y, h:h});
           acc += h;
+        }
+        /* 由上往下画：下层段后画 → hover 放大的段压在上层段之上，不会被遮 */
+        for(var q=segs.length-1;q>=0;q--){
+          var sg = segs[q];
+          s += '<rect class="fm-aget-seg" data-sid="' + esc(sh.sid) + '" data-band="' + sg.k + '" data-i="' + i + '"'
+             + ' data-w="' + esc(ws[i]) + '" x="' + x.toFixed(1) + '" y="' + sg.y.toFixed(1) + '"'
+             + ' width="' + bw.toFixed(1) + '" height="' + sg.h.toFixed(1) + '" fill="' + ACOL[sg.k] + '"/>';
         }
       }
       s += '<\/svg>';
@@ -191,6 +227,13 @@ JS = r"""  /* ===== 店级库龄结构趋势·交互（2026-11-02） ===== */
       if(!A || !host) return;
       if(!host.querySelector(".fm-chip")) return;      /* FBA 卡还没渲染，等它渲染完 */
       var list = scope();
+      /* 报告店：撤掉本页的 13 周趋势图，位置交给「库龄库存报告」的 13 周五段图 */
+      var allAr = list.length > 0 && list.every(function(s){ return isArShop(s.sid); });
+      if(allAr){
+        var oldWrap = host.querySelector("#fmAgeTrend");
+        if(oldWrap && oldWrap.parentNode) oldWrap.parentNode.removeChild(oldWrap);
+        return;
+      }
       var sig = list.map(function(s){ return String(s.sid); }).join(",");
       var wrap = host.querySelector("#fmAgeTrend");
       if(wrap && wrap.getAttribute("data-sig") === sig) return;   /* 已是最新，直接返回（避免自循环） */
@@ -215,12 +258,13 @@ JS = r"""  /* ===== 店级库龄结构趋势·交互（2026-11-02） ===== */
       var ws = weeks();
       for(var i=0;i<ws.length;i++) axis += '<span>' + esc(day(ws[i])) + '<\/span>';
 
+      /* 单店态不写店名（用户已经知道选了哪家）；全部态多行要靠店名区分 */
+      var showName = list.length > 1;
       for(var s2=0;s2<list.length;s2++){
         var sh = list[s2];
         var r = rowSVG(sh);
         h += '<div class="fm-aget-row" data-sid="' + esc(sh.sid) + '">'
-          + '<div class="fm-aget-hd"><span class="fm-aget-name" data-goto="' + esc(sh.sid) + '">' + esc(sh.name || sh.sid) + '<\/span>'
-          + '<span class="fm-aget-max">峰值 ' + (r.max > 0 ? num(r.max) : "0") + ' 双<\/span><\/div>'
+          + (showName ? '<div class="fm-aget-hd"><span class="fm-aget-name" data-goto="' + esc(sh.sid) + '">' + esc(sh.name || sh.sid) + '<\/span><\/div>' : '')
           + r.svg + '<\/div>';
       }
       h += '<div class="fm-aget-axis">' + axis + '<\/div>';
@@ -238,18 +282,44 @@ JS = r"""  /* ===== 店级库龄结构趋势·交互（2026-11-02） ===== */
       return tip;
     }
     function hideTip(){ if(tip) tip.style.display = "none"; }
-    function showTip(sh, w, x, y){
+    function showTip(sh, w, band, x, y){
       var r = recOf(sh, w);
       if(isEmpty(r)){ hideTip(); return; }
       var t = tipEl();
       var sum = 0, k;
       for(k=0;k<5;k++) sum += (Number(r.bands[k]) || 0);
       var h = '<div class="at-hd"><b>' + esc(sh.name || sh.sid) + '<\/b><span>' + esc(w) + '<\/span><\/div>';
-      for(k=0;k<5;k++){
-        var p = (sum > 0) ? ((Number(r.bands[k]) || 0) / sum * 100) : 0;
-        h += '<div class="at-r"><span>' + esc(KEY[k]) + '<\/span><b>' + p.toFixed(1) + '%<\/b><\/div>';
+      if(band !== null && band !== undefined){
+        /* 指到具体色段：这一段的双数与占比 + 较 7/30/90 天的对比 */
+        var bv = Number(r.bands[band]) || 0;
+        var bp = (sum > 0) ? (bv / sum * 100) : 0;
+        h += '<div class="at-r"><span>' + esc(KEY[band]) + '<\/span><b>' + num(bv) + ' 双 · ' + bp.toFixed(1) + '%<\/b><\/div>';
+        var specs = [[7,'较 7 天前'],[30,'较 30 天前'],[90,'较 90 天前']], q;
+        for(q=0;q<specs.length;q++){
+          var days = specs[q][0], label = specs[q][1];
+          var ref = refWeek(sh, w, days);
+          var rr = ref ? sh.series[ref.i] : null;
+          if(!ref || !rr || isEmpty(rr)){
+            h += '<div class="at-r"><span>' + esc(label) + '<\/span><b>—<\/b><\/div>';
+            continue;
+          }
+          var rsum = 0, m;
+          for(m=0;m<5;m++) rsum += (Number(rr.bands[m]) || 0);
+          var rval = Number(rr.bands[band]) || 0;
+          var rp = (rsum > 0) ? (rval / rsum * 100) : 0;
+          var dv = bv - rval, dp = bp - rp;
+          var tag = (ref.diff === days) ? ('（' + String(ref.d).slice(5) + '）') : ('（' + ref.diff + ' 天，' + String(ref.d).slice(5) + '）');
+          h += '<div class="at-r"><span>' + esc(label + tag) + '<\/span><b>'
+             + (dv > 0 ? '+' : '') + num(dv) + ' 双 · ' + (dp > 0 ? '+' : '') + dp.toFixed(1) + ' 个百分点<\/b><\/div>';
+        }
+        h += '<div class="at-r at-sum"><span>合计<\/span><b>' + num(sum) + ' 双<\/b><\/div>';
+      } else {
+        for(k=0;k<5;k++){
+          var p = (sum > 0) ? ((Number(r.bands[k]) || 0) / sum * 100) : 0;
+          h += '<div class="at-r"><span>' + esc(KEY[k]) + '<\/span><b>' + p.toFixed(1) + '%<\/b><\/div>';
+        }
+        h += '<div class="at-r at-sum"><span>合计<\/span><b>' + (sum > 0 ? "100.0" : "0.0") + '%<\/b><\/div>';
       }
-      h += '<div class="at-r at-sum"><span>合计<\/span><b>' + (sum > 0 ? "100.0" : "0.0") + '%<\/b><\/div>';
       t.innerHTML = h;
       t.style.display = "block";
       var tw = t.offsetWidth || 180, th = t.offsetHeight || 120;
@@ -410,7 +480,8 @@ JS = r"""  /* ===== 店级库龄结构趋势·交互（2026-11-02） ===== */
       if(!sid || !w) return;
       var sh = shopById(sid);
       if(!sh) return;
-      showTip(sh, w, e.clientX, e.clientY);
+      var bd = t.getAttribute("data-band");
+      showTip(sh, w, (bd == null ? null : Number(bd)), e.clientX, e.clientY);
     });
     document.addEventListener("mouseout", function(e){
       var t = e.target;
