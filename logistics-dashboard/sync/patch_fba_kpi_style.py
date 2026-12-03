@@ -60,12 +60,18 @@ html = io.open(IDX, encoding="utf-8").read()      # 通用换行 -> 全部 \n
 NL = chr(10)
 
 
-def swap(text, old, new, label):
+def swap(text, old, new, label, optional=False):
     old_n = old.replace("\n", NL)
     new_n = new.replace("\n", NL)
     if new_n in text:                     # 已替换过（new 含 old 时也优先判定）
         return text, label + ":already"
-    assert old_n in text, label + ": 未找到待替换块"
+    if old_n not in text:
+        # optional=True：这块锚点可能已被页面改版整体换掉（2026-11-05 开发「库存构成区重排」后，
+        # 「本店明细」区块与 grid 单位标签的旧写法都不存在了）。此时不报错、只标记跳过，
+        # 避免整条 00:00 刷新链路因为一个过期锚点挂掉；改版后的样式由开发侧的新补丁负责。
+        if optional:
+            return text, label + ":skip(结构已改版)"
+        assert old_n in text, label + ": 未找到待替换块"
     return text.replace(old_n, new_n, 1), label + ":replaced"
 
 
@@ -74,9 +80,13 @@ DIV_RULE = "#lv1WhLayer .fm-hero-l .fm-sec.fm-div{margin-top:22px;padding-top:18
 
 html, c1 = swap(html, CSS_OLD, CSS_NEW, "CSS指标格")
 html, c2 = swap(html, DIV_OLD, DIV_NEW, "CSS分隔线")
-html, c3 = swap(html, JS_OLD, JS_NEW, "JS单位标签")
-html, c4 = swap(html, SEC_OLD, SEC_NEW, "JS分隔线类")
-html, c5 = swap(html, NN_OLD, NN_NEW, "数字千分位")
+html, c3 = swap(html, JS_OLD, JS_NEW, "JS单位标签", optional=True)
+html, c4 = swap(html, SEC_OLD, SEC_NEW, "JS分隔线类", optional=True)
+# 数字千分位同样降级为 optional（2026-11-05 主管链路复核）：
+# 页面 nn() 已是新版写法，本项恒为 already；但万一以后有人再改 nn 的定义，
+# 硬断言会把 00:00 刷新链路整条打挂（一个过期锚点 = 一夜没发布）。
+# 降级后行为是「跳过 + 打印 skip」，链路继续跑完，样式由开发侧新补丁负责。
+html, c5 = swap(html, NN_OLD, NN_NEW, "数字千分位", optional=True)
 
 # 去重：历史多跑留下的重复 fm-div 规则只保留一份
 n_div = html.count(DIV_RULE)

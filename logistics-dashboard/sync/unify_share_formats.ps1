@@ -5,7 +5,7 @@
   [switch]$SkipBackup
 )
 
-# unify_share_formats.ps1 —— 共享盘《发货记录.xlsx》日期/状态列格式统一（2026-11-02 用户定）
+# unify_share_formats.ps1 —— 共享盘《发货记录.xlsx》日期/状态列格式统一（2026-11-02 小丁定）
 #
 # 口径：
 #   · 「送达时间」列 → 全部非空值统一成「真 Excel 日期 + 数字格式 yyyy-mm-dd」
@@ -33,7 +33,7 @@ if (-not (Test-Path -LiteralPath $Plan)) { throw "计划不存在：$Plan" }
 
 # ---------- 1. 定位共享盘源文件 ----------
 function Find-Src {
-  $roots = @($env:WB_SHARE_ROOT, 'W:\物流部') | Where-Object { $_ } | Where-Object { $_ }
+  $roots = @('\\Sd-fwq\F\物流部', 'W:\物流部')
   foreach ($r in $roots) {
     if (-not (Test-Path -LiteralPath $r)) { continue }
     foreach ($n in @('发货记录xlsx.xlsx', '发货记录.xlsx')) {
@@ -47,7 +47,7 @@ function Find-Src {
   return $null
 }
 $Src = if ($Src) { $Src } else { Find-Src }
-if (-not $Src) { throw '共享盘发货记录找不到（请设置 WB_SHARE_ROOT 环境变量）' }
+if (-not $Src) { throw '共享盘发货记录找不到（已试 \\Sd-fwq\F\物流部 与 W:\物流部）' }
 Write-Host ("[fmt] SRC = " + $Src)
 
 # ---------- 2. 锁检测：被 Excel 打开就报错停下，绝不硬写 ----------

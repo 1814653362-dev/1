@@ -4,6 +4,7 @@
 输出：payload（供 patch 注入 window.__AGESPU），并落一份 age_spu.json 便于抽检
 """
 import io, json, os, sys, collections
+import fba_spu_map as fsm
 sys.stdout.reconfigure(encoding="utf-8")
 BASE = os.path.dirname(os.path.abspath(__file__))
 RAW = os.path.join(BASE, "wh_raw")
@@ -50,22 +51,19 @@ def compute():
     avail = collections.defaultdict(float)   # 可售（对照用）
     avail_spu = collections.defaultdict(collections.Counter)  # 款号级可售
     total = collections.defaultdict(float)   # 总库存（含在途）
+    asin2spu = fsm.build_asin_map(fba.get("rows") or [])
     for r in (fba.get("rows") or []):
         if not any(num(r.get(k)) > 0 for k in NZ_KEYS):
             continue                      # 与库龄条同一把尺子：没有库存动作的行不算数
         sid = str(r.get("sid"))
         avail[sid] += num(r.get("afn_fulfillable_quantity"))
         total[sid] += num(r.get("total"))
-        # sku 可能为空，但 msku / seller_sku 里有真实货号；亚马逊占位 SKU（Amazon.Found.*）
-        # 是真实库存但不属于任何款号 → 归到「无款号」。这样段总数与库龄条（__WH.summary.age）
-        # 完全一致，条上数字与卡片明细不再对不上（2026-11-02 主管修，原差 25 双）
-        sku = str(r.get("sku") or "").strip()
-        if not sku:
-            sku = str(r.get("msku") or "").strip()
-        if not sku:
-            sku = str(r.get("seller_sku") or "").strip()
-        spu = sku.split("-")[0] if sku else ""
-        if not spu or spu.upper().startswith("AMAZON.FOUND"):
+        # 款号：sku → msku → seller_sku 取真实货号；领星占位商品（Amazon.Found.*）本身没货号，
+        # 但它和同 ASIN 的正常行是同一个 ASIN 的货 → 按 (店, ASIN) 归到那条正常行的款号
+        #（2026-11-05 小丁问「怎么就无款号」后改）。实在归不上才叫「无款号」。
+        # 段总数仍与库龄条（__WH.summary.age）完全一致，条上数字与卡片明细不会对不上。
+        spu = fsm.row_spu(r, asin2spu)
+        if not spu:
             spu = "无款号"
         avail_spu[sid][spu] += num(r.get("afn_fulfillable_quantity"))
         ages = [num(r.get(f)) for f in AGE_FIELDS]

@@ -16,10 +16,59 @@ from cryptography.hazmat.primitives import padding
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
 BASE = os.path.dirname(os.path.abspath(__file__))
-APP_ID = os.environ.get("LX_APP_ID", "")
-APP_SECRET = os.environ.get("LX_APP_SECRET", "")
-if not APP_ID or not APP_SECRET:
-    raise SystemExit("缺少领星凭据：请设置环境变量 LX_APP_ID / LX_APP_SECRET（见 .env.example）")
+APP_ID = None
+APP_SECRET = None
+# ==== ENV-CRED-BEGIN ====
+# ★ 2026-11-25 凭据去明文（主管派单）：appId/appSecret 不再硬编码在脚本里。
+#   取值优先级：① 进程环境变量 LX_APP_ID / LX_APP_SECRET
+#              ② 本地 .env.local（LINGXING_APP_ID / LINGXING_APP_SECRET）：
+#                 D:\丁志浩minimax\杉迪物流系统\.env.local
+#                 D:\丁志浩minimax\供应链工厂送货仓库收货\.env.local
+#   两个来源都取不到 → 明确报错退出（exit 4），绝不用空值继续调业务接口。
+OFFICE_ENV_FILES = [r'D:\丁志浩minimax\杉迪物流系统\.env.local',
+                    r'D:\丁志浩minimax\供应链工厂送货仓库收货\.env.local']
+
+
+def read_env(path):
+    d = {}
+    try:
+        fh = io.open(path, encoding='utf-8', errors='ignore')
+    except Exception:
+        return d
+    try:
+        for line in fh:
+            s = line.strip()
+            if not s or s.startswith('#') or '=' not in s:
+                continue
+            k, v = s.split('=', 1)
+            d[k.strip()] = v.strip().strip('"').strip(chr(39))
+    finally:
+        fh.close()
+    return d
+
+
+def load_creds():
+    """读领星凭据：环境变量优先，其次本地 .env.local。成功返回 True。"""
+    global APP_ID, APP_SECRET
+    app_id = (os.environ.get('LX_APP_ID') or '').strip()
+    app_secret = (os.environ.get('LX_APP_SECRET') or '').strip()
+    if not (app_id and app_secret):
+        merged = {}
+        for p in OFFICE_ENV_FILES:
+            merged.update(read_env(p))
+        if not app_id:
+            app_id = (merged.get('LINGXING_APP_ID') or merged.get('LX_APP_ID') or '').strip()
+        if not app_secret:
+            app_secret = (merged.get('LINGXING_APP_SECRET') or merged.get('LX_APP_SECRET') or '').strip()
+    if app_id.startswith('__') or app_secret.startswith('__'):
+        app_id = app_secret = ''
+    if not (app_id and app_secret):
+        print('[MISSING_CREDENTIALS] 缺少领星凭据：请设置 LX_APP_ID / LX_APP_SECRET 或 .env.local',
+              file=sys.stderr)
+        return False
+    APP_ID, APP_SECRET = app_id, app_secret
+    return True
+# ==== ENV-CRED-END ====
 API = "https://openapi.lingxing.com"
 EP = "/erp/sc/routing/data/local_inventory/purchaseOrderList"
 OUT = os.path.join(BASE, "wh_raw", "purchase_orders.json")
@@ -72,6 +121,9 @@ def call(token, params, tries=4):
             time.sleep(3 * (i + 1))
     raise RuntimeError("接口连续失败: %s" % last)
 
+
+if not load_creds():
+    raise SystemExit(4)
 
 tok = get_token()
 print("token OK")

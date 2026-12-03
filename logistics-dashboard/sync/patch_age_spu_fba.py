@@ -45,6 +45,9 @@ CSS = """
 
 JS = r"""
   /* ===== 库龄 × 款号 矩阵（FBA 库存卡 2026-10-29） ===== */
+  /* 报告店（1店-MUSSHOE-US）：FBA 卡里的库龄结构与 SPU 明细改由「库龄库存报告」接管 */
+  var AR_REPORT_SIDS = ["13120","6574","13306","18538","16907"];
+  function isArShop(s){ return AR_REPORT_SIDS.indexOf(String(s)) >= 0; }
   var AGESP = { q: "", seg: null, sort: "old", min: 10 };
   var ASP_COL = ["#cfd8e0", "#7cb6e6", "#f0b429", "#ef8080", "#c8102e"];
   var ASP_OLD = [3, 4];
@@ -62,7 +65,7 @@ JS = r"""
       var r = rows[i];
       if(AGESP.q && r.spu.toLowerCase().indexOf(AGESP.q.toLowerCase()) < 0) continue;
       if(AGESP.seg !== null && !(r.cells[AGESP.seg] > 0)) continue;
-      if(AGESP.min > 0 && r.total < AGESP.min && !(r.old > 0)){ hidden++; continue; }
+      if(AGESP.min > 0 && r.total < AGESP.min){ hidden++; continue; }
       list.push(r);
     }
     var sk = AGESP.sort;
@@ -73,6 +76,7 @@ JS = r"""
     });
     var h = '<div class="fm-asp-wrap"><div class="fm-asp-scroll"><table class="fm-asp-tbl"><thead><tr>';
     h += '<th class="l" data-k="spu">款号 SPU</th>';
+    h += '<th data-k="owner">运营</th>';
     for(i=0;i<keys.length;i++){
       var on = (sk === "c" + i) ? " on" : "";
       h += '<th data-k="c' + i + '" class="' + on + '"><span class="sn">' + keys[i] + '</span>'
@@ -82,11 +86,12 @@ JS = r"""
     h += '<th data-k="avail" class="' + (sk === "avail" ? "on" : "") + '">可售</th>';
     h += '<th data-k="total" class="' + (sk === "total" ? "on" : "") + '">总双数</th></tr></thead><tbody>';
     if(!list.length){
-      h += '<tr><td class="l" colspan="' + (keys.length + 4) + '" style="text-align:center;padding:24px;color:#97a4b0;">没有匹配的款号</td></tr>';
+      h += '<tr><td class="l" colspan="' + (keys.length + 5) + '" style="text-align:center;padding:24px;color:#97a4b0;">没有匹配的款号</td></tr>';
     }
     for(i=0;i<list.length && i<300;i++){
       var rr = list[i];
       h += '<tr><td class="l spu">' + esc(rr.spu) + '</td>';
+      h += '<td class="own">' + (spuOwner(rr.spu) ? '<em>' + esc(spuOwner(rr.spu)) + '</em>' : '') + '</td>';
       for(j=0;j<keys.length;j++){
         var v = rr.cells[j] || 0;
         h += '<td>' + (v > 0 ? aspN(v) : "·") + '</td>';
@@ -133,6 +138,7 @@ JS = r"""
           var k = th.getAttribute("data-k");
           if(k === "spu") AGESP.sort = "spu";
           else if(k.charAt(0) === "c"){ AGESP.sort = k; AGESP.seg = +k.slice(1); }
+          else if(k === "owner") AGESP.sort = "spu";
           else AGESP.sort = k;
           refresh();
         };
@@ -222,8 +228,18 @@ html = html[:k] + css_new + html[k:]
 js_ag = html.find("  var AGESP = ")
 assert js_ag > 0, "js block missing"
 ag_ls = html.rfind("\n", 0, js_ag) + 1          # var AGESP 所在行行首
-hdr_ls = html.rfind("\n", 0, ag_ls - 1) + 1    # 上一行行首 = JS 段头行首
-assert html[hdr_ls:].lstrip().startswith("/* ====="), "js block head missing"
+# 段头不一定紧贴 var AGESP：段头与 var 之间可能夹说明注释行
+# （2026-11-04 v1.9 报告店注释就插在这一行），所以从 var AGESP 往上逐行找
+# 最近的、行首为「/* =====」的段头行，而不是假设「上一行就是段头」。
+hdr_ls = -1
+_probe = ag_ls
+while _probe > 0:
+    _prev_ls = html.rfind("\n", 0, _probe - 1) + 1
+    if html[_prev_ls:_probe - 1].lstrip().startswith("/* ====="):
+        hdr_ls = _prev_ls
+        break
+    _probe = _prev_ls
+assert hdr_ls >= 0, "js block head missing"
 en_js = html.find("  function renderFbaByShop(){", js_ag)
 assert en_js > js_ag, "js end marker missing"
 html = html[:hdr_ls] + crlf(JS).strip("\r\n") + "\r\n" + html[en_js:]
@@ -231,28 +247,119 @@ jstat = "replaced"
 
 # --- 4) FBA 卡：库龄结构（条+数字行）+ 款号明细块 ---
 # 先删掉所有历史遗留的「库龄 × 款号」块（重复插入会导致标题刷屏），再统一插入一份
-DUP = ("      h += '<div class=\"fm-sec\">库龄 × 款号<small>' + esc(cur.name || cur.sid) + "
-       "'<\\/small><\\/div>';\r\n"
-       "      h += '<div id=\"fmAgeSpu\"><\\/div>';\r\n")
-n_dup = html.count(DUP)
+# 正则带 (?<! ) 行首锚点：只命中 6 空格缩进的旧块，不会误删新版 8 空格缩进的块
+DUP_RE = re.compile(r"(?<! )      h \+= '<div class=\"fm-sec\">库龄 × 款号<small>[^\n]*\r\n"
+                    r"      h \+= '<div id=\"fmAgeSpu\"><\\/div>';\r\n")
+html, n_dup = DUP_RE.subn("", html)
 if n_dup:
-    html = html.replace(DUP, "")
     print("  清理重复「库龄 × 款号」块 %d 个" % n_dup)
 
 old_block = ("      h += '<div class=\"fm-sec\">库龄结构<small>' + esc(cur.name || cur.sid) + "
              "'<\\/small><\\/div>';\r\n"
              "      h += '<div class=\"fm-bar\"><\\/div><div class=\"fm-segrow\"><\\/div>';\r\n")
-new_block = (old_block +
-             "      h += '<div class=\"fm-sec\">库龄 × 款号<small>' + esc(cur.name || cur.sid) + "
-             "'<\\/small><\\/div>';\r\n"
-             "      h += '<div id=\"fmAgeSpu\"><\\/div>';\r\n")
+prev_block = ("      h += '<div class=\"fm-sec\">库龄结构<small>' + esc(cur.name || cur.sid) + "
+             "'<\/small><\/div>';\r\n"
+             "      if(String(cur.sid) === AR_REPORT_SID){\r\n"
+             "        /* 报告店（1店）：库龄色条与店级 13 周趋势图由「库龄库存报告」的 13 周五段图接管 */\r\n"
+             "        h += '<div id=\"fmAgeWeek\" class=\"ar-wrap\"><\/div>';\r\n"
+             "      }else{\r\n"
+             "        h += '<div class=\"fm-bar\"><\/div><div class=\"fm-segrow\"><\/div>';\r\n"
+             "      }\r\n"
+             "      if(String(cur.sid) === AR_REPORT_SID){\r\n"
+             "        h += '<div class=\"fm-sec\">SPU 明细<small>' + esc(cur.name || cur.sid) + "
+             "'<\/small><\/div>';\r\n"
+             "        h += '<div id=\"fmAgeDetail\" class=\"ar-wrap\"><\/div>';\r\n"
+             "      }else{\r\n"
+             "        h += '<div class=\"fm-sec\">库龄 × 款号<small>' + esc(cur.name || cur.sid) + "
+             "'<\/small><\/div>';\r\n"
+             "        h += '<div id=\"fmAgeSpu\"><\/div>';\r\n"
+             "      }\r\n")
+new_block = ("      h += '<div class=\"fm-sec\">库龄结构<small>' + esc(cur.name || cur.sid) + "
+             "'<\/small><\/div>';\r\n"
+             "      if(isArShop(cur.sid)){\r\n"
+             "        /* 报告店：库龄色条与店级 13 周趋势图由「库龄库存报告」的 13 周五段图接管 */\r\n"
+             "        h += '<div id=\"fmAgeWeek-' + cur.sid + '\" class=\"ar-wrap\"><\/div>';\r\n"
+             # 季节性备货提示容器（2026-11-05 小丁要求）也写进 new_block：
+             # 否则页面上「13 周图 → 季节容器」插在库龄块中间，new_block 精确匹配会失败，
+             # 只能退回 BLOCK_RE 正则整段替换（正则右边界跨块有吞掉后续代码的历史风险，
+             # 2026-11-03 出过 1.3MB→716KB 的事故）。写进 new_block 后走 already 路径，纯文本比对。
+             "        h += '<div class=\"fm-sec\">季节性备货提示<small>' + esc(cur.name || cur.sid) + '</small></div>';\r\n"
+             "        h += '<div id=\"fmAgeSeason-' + cur.sid + '\" class=\"ar-wrap\"><\/div>';\r\n"
+             "      }else{\r\n"
+             "        h += '<div class=\"fm-bar\"><\/div><div class=\"fm-segrow\"><\/div>';\r\n"
+             "      }\r\n"
+             "      if(isArShop(cur.sid)){\r\n"
+             "        h += '<div class=\"fm-sec\">SPU 明细<small>' + esc(cur.name || cur.sid) + "
+             "'<\/small><\/div>';\r\n"
+             "        h += '<div id=\"fmAgeDetail-' + cur.sid + '\" class=\"ar-wrap\"><\/div>';\r\n"
+             "      }else{\r\n"
+             "        h += '<div class=\"fm-sec\">库龄 × 款号<small>' + esc(cur.name || cur.sid) + "
+             "'<\/small><\/div>';\r\n"
+             "        h += '<div id=\"fmAgeSpu\"><\/div>';\r\n"
+             "      }\r\n")
+# 兜底正则：块首「库龄结构」小节 → 块尾「库龄 × 款号」的 fmAgeSpu 容器
+BLOCK_RE = re.compile(r"      h \+= '<div class=\"fm-sec\">库龄结构<small>.*?"
+                      r"h \+= '<div id=\"fmAgeSpu\"><\\/div>';\r\n      \}\r\n", re.S)
+
 if old_block in html:
     html = html.replace(old_block, new_block, 1)
     bstat = "replaced"
+elif prev_block in html:
+    html = html.replace(prev_block, new_block, 1)
+    bstat = "upgraded"
 elif new_block in html:
     bstat = "already"
 else:
-    raise AssertionError("库龄块缺失")
+    # 兜底：块形态对不上（历史上多插过 fmAgeEntry 容器）→ 用正则整段换掉
+    m = BLOCK_RE.search(html)
+    if m:
+        html = html[:m.start()] + new_block + html[m.end():]
+        bstat = "regex-upgraded"
+    else:
+        raise AssertionError("库龄块缺失")
+
+# 报告 KPI 条容器：2026-11-05 小丁要求「大字指标与右侧扇形图 50:50，左边数字、右边图」
+#   → KPI 小卡挪进 fm-hero-l 内（紧跟 fm-kpis 大字指标下方），不再横跨整宽
+#   挪进去后 .ar-kpis 的 auto-fit(minmax(152px)) 在半宽里自动排 3 列，与大字指标同款排法
+KPI_LINE_OLD = ("      if(isArShop(cur.sid)){\r\n"
+                "        h += '<div id=\"fmAgeKpi-' + cur.sid + '\" class=\"ar-wrap\"><\\/div>';\r\n"
+                "      }\r\n")
+KPI_LINE = ("    if(isArShop(cur.sid)){\r\n"
+            "      h += '<div id=\"fmAgeKpi-' + cur.sid + '\" class=\"ar-wrap\"><\\/div>';\r\n"
+            "    }\r\n")
+
+if KPI_LINE_OLD in html:
+    html = html.replace(KPI_LINE_OLD, "", 1)
+    kstat = "moved"
+elif KPI_LINE in html:
+    kstat = "already"
+else:
+    kstat = "inserted"
+
+if KPI_LINE not in html:
+    _h = html.find('<div class="fm-hero-l"><div class="fm-kpis">')
+    assert _h >= 0, "fm-hero-l 锚点缺失"
+    _k = html.find("h += '<\\/div>';", _h)
+    assert _k >= 0, "fm-kpis 收口锚点缺失"
+    _nl = html.find("\r\n", _k)
+    assert _nl >= 0, "行尾缺失"
+    _k = _nl + 2
+    html = html[:_k] + KPI_LINE + html[_k:]
+
+# 季节性备货提示容器：放在 13 周库龄结构图下方、SPU 明细上方（2026-11-05 小丁要求）
+# 锚点只取 13 周容器那一行：它的下一行是 "}else{"，不能连带匹配
+WEEK_LINE = ("        h += '<div id=\"fmAgeWeek-' + cur.sid + '\" class=\"ar-wrap\"><\\/div>';\r\n")
+# 季节性容器放在 13 周图之后（同一 if 分支内，只对报告店渲染）
+SEASON_LINE = ("        h += '<div class=\"fm-sec\">季节性备货提示<small>' + esc(cur.name || cur.sid) + '</small></div>';\r\n"
+               "        h += '<div id=\"fmAgeSeason-' + cur.sid + '\" class=\"ar-wrap\"><\\/div>';\r\n")
+if SEASON_LINE not in html:
+    _w = html.find(WEEK_LINE)
+    assert _w >= 0, "13 周图容器锚点缺失"
+    _w += len(WEEK_LINE)
+    html = html[:_w] + SEASON_LINE + html[_w:]
+    sstat = "inserted"
+else:
+    sstat = "already"
 
 # 调用：paintAgeBar 画条 + renderAgeSpu 画明细
 old_call = "      paintAgeBar(el, ga, pcts, ACOL, TCOL, TKEY, KEY);\r\n"
@@ -278,7 +385,10 @@ html = re.sub(r"(?<!\r)\n", "\r\n", html)
 io.open(IDX, "w", encoding="utf-8", newline="").write(html)
 b = open(IDX, "rb").read()
 print("patched | bytes %d | crlf %d | lf-only %d" % (len(b), b.count(b"\r\n"), b.count(b"\n") - b.count(b"\r\n")))
-print("  data:%s css:%s js:%s block:%s call:%s" % (dstat, cstat, jstat, bstat, cstat2))
+print("  data:%s css:%s js:%s block:%s call:%s kpi:%s season:%s" % (dstat, cstat, jstat, bstat, cstat2, kstat, sstat))
+print("  容器：fmAgeKpi:%d | fmAgeWeek:%d | fmAgeSeason:%d | fmAgeDetail:%d"
+      % (html.count("fmAgeKpi-"), html.count("fmAgeWeek-"),
+         html.count("fmAgeSeason-"), html.count("fmAgeDetail-")))
 print("  __AGESPU:", html.count("window.__AGESPU ="), "| renderAgeSpu 定义:",
       html.count("function renderAgeSpu"), "| fm-bar 块:", html.count('<div class="fm-bar">'),
       "| paintAgeBar 调用:", html.count("paintAgeBar(el, ga"))

@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """领星货件状态：判定规则与覆盖主表「货件状态」。
 
-数据来源口径（用户 2026-10-30 亲口纠正，以此为准）：
+数据来源口径（小丁 2026-10-30 亲口纠正，以此为准）：
   · SKU 批次明细 / 主表「货件状态」= 抓**领星 API 的货件状态**维护的
     （shipmentList 的 shipment_status，shipment_id = 主表「FBA货件号」本体）。
     不是共享盘发货记录、也不是 WorkBuddy 对账推算。
@@ -58,9 +58,12 @@ def load_lx(path):
         lxmap[sid] = norm(s.get("shipment_status"))
         m = str(s.get("gmt_modified") or "").strip()
         if m:
-            for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d", "%Y-%m-%dT%H:%M:%S"):
+            # 2026-11-23 主管修：服务器通道返回的 gmt_modified 是 "YYYY-MM-DD HH:MM"（16 字符、无秒），
+            # 旧的三种格式全不匹配 → lxmod 恒空 →「超 60 天未更新=陈旧」这条保护永远不触发。
+            # %Y-%m-%d %H:%M 必须配 m[:16] 截断（m[:19] 会带上多余的字符）。
+            for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d", "%Y-%m-%dT%H:%M:%S"):
                 try:
-                    lxmod[sid] = datetime.datetime.strptime(m[:19], fmt)
+                    lxmod[sid] = datetime.datetime.strptime(m[:16] if fmt == "%Y-%m-%d %H:%M" else m[:19], fmt)
                     break
                 except ValueError:
                     continue

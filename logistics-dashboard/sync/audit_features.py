@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""三个关联功能的准确性核对（2026-10-30 用户点名：这三个会联动别的功能，必须每次都对）。
+"""三个关联功能的准确性核对（2026-10-30 小丁点名：这三个会联动别的功能，必须每次都对）。
 
 核对对象：
   ① SKU成本统计        —— 卡片②，engineSkuCost：命中 priced 记录汇总运费 ÷ 汇总件数 = 单件运费
@@ -32,7 +32,7 @@ REGION_BY_LABEL = {"美西": "us_west", "美东": "us_east", "美中": "us_centr
 REGION_ALL = ["us_west", "us_east", "us_central", "unknown"]
 REGION_LABELS = {"us_west": "美西", "us_east": "美东", "us_central": "美中", "unknown": "未知"}
 
-# 统一口径（2026-10-30 用户定，页面同步中）：地区按「前缀归属」——
+# 统一口径（2026-10-30 小丁定，页面同步中）：地区按「前缀归属」——
 # 美西*→us_west，美东*→us_east，美中*→us_central；空值与其余标签→unknown。
 # 页面当前 index.html:4272 仍是精确匹配 REGION_BY_LABEL[row["地区"]]，
 # 所以抽检时源复算一律用本前缀规则，页面侧差异标注「页面地区映射口径未同步」而非系统异常。
@@ -45,7 +45,7 @@ _PAGE_REGION_MODE = None
 def region_label_status(label):
     """返回 (归属地区, 是否未映射标签)。
 
-    统一口径（用户 2026-10-30 定，页面同步中）：
+    统一口径（小丁 2026-10-30 定，页面同步中）：
       空值            → unknown，非未映射（单独算「地区为空」一类计数）
       美西*/美东*/美中* → 对应地区，含子标签（美东南/美中北/美中南…）
       其余非空标签     → unknown，且是未映射标签（计入源数据质量缺口）
@@ -211,7 +211,7 @@ def norm_records(main_rows, region_mode="page"):
 
     region_mode:
       page   —— 镜像页面当前的映射口径（页面改了就跟着变，用于「页面真值 vs 复算」对账）
-      prefix —— 统一口径（前缀归属：用户 2026-10-30 定，页面同步中），用于源侧复算
+      prefix —— 统一口径（前缀归属：小丁 2026-10-30 定，页面同步中），用于源侧复算
     """
     out = []
     for row in main_rows or []:
@@ -309,14 +309,44 @@ def engine_sku_cost(recs, sku, ship_type=None, time_range=None, target_month=Non
 TRANSIT_CUTOFF = "2026-07-01"
 
 
+# 页面 FBA_ID_RE（index.html:12458）：/^FBA[A-Z0-9]{9}$/ —— FBA + 9 位，严格匹配。
+# 2026-11-23 主管修：旧复刻漏了页面 isFbaRecord() 这道门，
+# 把 TK 店「多平台海外仓备货单」（货件号 RVG21468-…，非 FBA 号）也算进在途，
+# 导致在途票数/件数比页面真值多 1 票 368 件（11-22 实测 250/25087 vs 页面 249/24669）。
+FBA_ID_RE = re.compile(r"^FBA[A-Z0-9]{9}$")
+
+
+def fba_ids_of(r):
+    """页面 fbaIdsOf（index.html:12460）：按 & 拆货件号，只保留匹配 FBA_ID_RE 的。"""
+    out = []
+    for x in str((r or {}).get("fba") or "").split("&"):
+        x = x.strip().upper()
+        if x and FBA_ID_RE.match(x) and x not in out:
+            out.append(x)
+    return out
+
+
+def is_fba_record(r):
+    """页面 isFbaRecord（index.html:12476）：fbaIdsOf 非空才算 FBA 形态记录。"""
+    return len(fba_ids_of(r)) > 0
+
+
 def compute_all_transit(recs, cutoff=TRANSIT_CUTOFF):
-    """页面 computeAllTransit 的 Python 复刻：在途票数/件数/地区分布/船型分布。"""
+    """页面 computeAllTransit 的 Python 复刻：在途票数/件数/地区分布/船型分布。
+
+    页面三道门缺一不可（2026-11-23 主管对齐）：
+      ① isFbaRecord(r)  —— 货件号匹配 /^FBA[A-Z0-9]{9}$/
+      ② dwDim(delivery_window) == "在途"
+      ③ ship_date >= TRANSIT_CUTOFF(2026-07-01)
+    """
     total_qty = 0.0
     rec_count = 0
     sku_set, fba_set = set(), set()
     region = {}
     ship = {"快船": 0, "普船": 0}
     for r in recs or []:
+        if not is_fba_record(r):
+            continue
         if dw_dim(r.get("delivery_window")) != "在途":
             continue
         sd = r.get("ship_date") or ""
@@ -327,10 +357,8 @@ def compute_all_transit(recs, cutoff=TRANSIT_CUTOFF):
         total_qty += q
         for t in split_skus(r.get("sku")):
             sku_set.add(norm_sku(t))
-        for t in str(r.get("fba") or "").split("&"):
-            t = t.strip().upper()
-            if t:
-                fba_set.add(t)
+        for t in fba_ids_of(r):
+            fba_set.add(t)
         reg = r.get("region") or "unknown"
         region.setdefault(reg, {"qty": 0.0, "count": 0})
         region[reg]["qty"] += q
@@ -500,7 +528,7 @@ def build_batches(sku_rows, records, page_const=None, today=None):
                    "deliver": dls[-1] if dls else None,
                    "region": region, "delivery_window": dw}
 
-    # 2026-11-02 用户定：页面放开「最近3个月」窗口，改成「只显示还在途的货件」
+    # 2026-11-02 小丁定：页面放开「最近3个月」窗口，改成「只显示还在途的货件」
     # （已入仓的老批次不显示；还没入仓的老批次照样显示）。
     keep = []
     for l in lines:
@@ -573,6 +601,55 @@ def _extract_var(src, pattern):
     return m.group(0) if m else None
 
 
+def _extract_stmt(src, name):
+    """抽取 `var <name> = ...;` 整条语句（按括号配平到语句结束）。"""
+    m = re.search(r"\bvar\s+%s\s*=" % re.escape(name), src)
+    if not m:
+        return None
+    i = m.start()
+    depth = 0
+    for j in range(i, len(src)):
+        c = src[j]
+        if c in "([{":
+            depth += 1
+        elif c in ")]}":
+            depth -= 1
+        elif c == ";" and depth == 0:
+            return src[i:j + 1]
+    return src[i:i + 2000]
+
+
+def _run_page_js(src, parts, harness_tmpl, raw_js, tag="page_truth", max_retry=12):
+    """在 MiniRacer 里跑页面 JS。缺依赖时自动从 index.html 补抽（函数或 var 声明）再重试。
+
+    页面引擎每加一个辅助函数/常量，按名单抽取就会断一次（2026-11-03：isAir、shipDateList）。
+    这里改成「报 ReferenceError 就从页面源码补一个定义再跑」，不再靠维护名单。
+    """
+    import py_mini_racer
+    extra = []
+    for _ in range(max_retry):
+        ctx = py_mini_racer.MiniRacer()
+        try:
+            for js in raw_js:
+                ctx.eval(js)
+            body = harness_tmpl.replace("__PARTS__", "\n".join(parts + extra))
+            return json.loads(ctx.eval(body))
+        except Exception as e:
+            msg = str(e)
+            m = re.search(r"ReferenceError:\s*([A-Za-z0-9_$]+)\s+is not defined", msg)
+            if not m:
+                sys.stderr.write("[%s] 页面真值不可用：%s\n" % (tag, msg))
+                return None
+            name = m.group(1)
+            code = _extract_func(src, name) or _extract_stmt(src, name)
+            if not code:
+                sys.stderr.write("[%s] 缺依赖 %s，页面里也找不到定义\n" % (tag, name))
+                return None
+            extra.append(code)
+            sys.stderr.write("[%s] 自动补抽依赖：%s\n" % (tag, name))
+    return None
+
+
 def page_constants():
     """从 index.html 抽批次在途用的常量（抽不到用兜底值）。"""
     const = dict(DEFAULT_PAGE_CONST)
@@ -593,10 +670,10 @@ def page_constants():
     return const
 
 
-JS_FUNCS = ["num", "d10", "parseDate", "monthRangeFilter", "isFast", "effTransit", "avg1",
+JS_FUNCS = ["num", "d10", "parseDate", "monthRangeFilter", "isFast", "isAir", "effTransit", "avg1",
             "recentTransitStats", "splitSkus", "normSku", "recTokens", "skuAggregate",
             "monthKey", "normRow", "engineSkuCost", "engineAverage"]
-# 地区归属函数：页面用 regionOf(label) 做前缀归属（开发 2026-10-30 同步），
+# 地区归属函数：页面用 regionOf(label) 做前缀归属（小刘 2026-10-30 同步），
 # 老版本页面没有这个函数（直接 REGION_BY_LABEL 精确匹配），抽不到就跳过。
 JS_REGION_FUNCS = ["regionOf"]
 JS_VARS = [
@@ -645,7 +722,7 @@ def page_truth(main_rows, sku_probes, now=None):
     now = now or datetime.date.today()
     harness = """
 var __NOW__ = "%s";
-%s
+__PARTS__
 var records = __RAW__.map(normRow);
 var __out = {};
 __out.sku = %s.map(function(t){
@@ -664,17 +741,10 @@ __out.avg = (function(){
   })};
 })();
 JSON.stringify(__out);
-""" % (now.isoformat(), "\n".join(parts), json.dumps(sku_probes, ensure_ascii=False))
+""" % (now.isoformat(), json.dumps(sku_probes, ensure_ascii=False))
 
-    try:
-        import py_mini_racer
-        ctx = py_mini_racer.MiniRacer()
-        ctx.eval("var __RAW__ = %s;" % json.dumps(main_rows, ensure_ascii=False))
-        raw = ctx.eval(harness)
-        return json.loads(raw)
-    except Exception as e:
-        sys.stderr.write("[page_truth] 页面真值不可用：%s\n" % e)
-        return None
+    raw_js = ["var __RAW__ = %s;" % json.dumps(main_rows, ensure_ascii=False)]
+    return _run_page_js(src, parts, harness, raw_js, tag="page_truth")
 
 
 BATCH_HARNESS = """
@@ -719,7 +789,7 @@ skuRows.forEach(function (l) {
   l.meta = fbaMeta[l.fba.toUpperCase()] || { recs: [], ship: null, deliver: null, region: "unknown", delivery_window: null };
   l.batchKey = l.meta.ship ? l.meta.ship.slice(5, 10) : "未知";
 });
-/* 2026-11-02 用户定：放开「最近3个月」窗口，改成「只显示还在途的货件」（与页面 build() 同口径）。
+/* 2026-11-02 小丁定：放开「最近3个月」窗口，改成「只显示还在途的货件」（与页面 build() 同口径）。
    已入仓的老批次不显示；还没入仓的老批次照样显示。 */
 skuRows = skuRows.filter(function (l) {
   if (!l.meta || !l.meta.ship) return false;
@@ -785,14 +855,8 @@ def page_truth_batch(main_rows, sku_rows, page_const=None, now=None):
     if page_const:
         pc.update(page_const)
     harness = (BATCH_HARNESS
-               .replace("__PARTS__", "\n".join(parts))
                .replace("__LANDDAYS__", json.dumps(pc["landDays"]))
                .replace("__DELAY__", str(pc["DEPARTURE_DELAY"])))
-    try:
-        ctx = py_mini_racer.MiniRacer()
-        ctx.eval("var __RAW__ = %s;" % json.dumps(main_rows, ensure_ascii=False))
-        ctx.eval("var __SKURAW__ = %s;" % json.dumps(sku_rows, ensure_ascii=False))
-        return json.loads(ctx.eval(harness))
-    except Exception as e:
-        sys.stderr.write("[page_truth_batch] 页面真值不可用：%s\n" % e)
-        return None
+    raw_js = ["var __RAW__ = %s;" % json.dumps(main_rows, ensure_ascii=False),
+              "var __SKURAW__ = %s;" % json.dumps(sku_rows, ensure_ascii=False)]
+    return _run_page_js(src, parts, harness, raw_js, tag="page_truth_batch")

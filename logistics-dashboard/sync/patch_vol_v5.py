@@ -3,7 +3,7 @@
 import io, json, os, re, importlib.util, sys
 
 sys.stdout.reconfigure(encoding="utf-8")
-BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+BASE = r"D:\丁志浩minimax\.minimax\sessions\mvs_932857ad8b1748649104e680ab004996\workspace"
 IDX = os.path.join(BASE, "shandi-v5", "index.html")
 
 spec = importlib.util.spec_from_file_location("bv5", os.path.join(BASE, "build_vol_v5.py"))
@@ -41,13 +41,12 @@ CSS = """
 #lv1WhLayer .wh-vol-rows div{display:flex;align-items:baseline;gap:9px;font-size:12.5px;color:#5c6b7a;}
 #lv1WhLayer .wh-vol-rows b{margin-left:auto;color:#16212e;font-variant-numeric:tabular-nums;font-weight:600;}
 #lv1WhLayer .wh-vol-rows b.warn{color:#d92b3f;}
-#lv1WhLayer .v-axis{font-size:11px;fill:#8b98a4;font-family:-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;}
-#lv1WhLayer .v-top{font-size:12.5px;font-weight:700;fill:#16212e;font-family:-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;}
-#lv1WhLayer .v-used{font-size:19px;font-weight:700;fill:#ffffff;font-family:-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;}
-#lv1WhLayer .v-used2{font-size:13px;font-weight:600;fill:#d5e7f7;font-family:-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;}
-#lv1WhLayer .v-side{font-size:12.5px;font-weight:700;fill:#16212e;font-family:-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;}
-#lv1WhLayer .v-side2{font-size:10.5px;fill:#8b98a4;font-family:-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;}
-#lv1WhLayer .v-over{font-size:12.5px;font-weight:700;fill:#d92b3f;font-family:-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;}
+#lv1WhLayer .v-axis{font-size:17.5px;fill:#8b98a4;font-family:-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;}
+#lv1WhLayer .v-top{font-size:20px;font-weight:700;fill:#16212e;font-family:-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;}
+#lv1WhLayer .v-used{font-size:26px;font-weight:700;fill:#ffffff;font-family:-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;}
+#lv1WhLayer .v-used2{font-size:19px;font-weight:600;fill:#d5e7f7;font-family:-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;}
+#lv1WhLayer .v-side{font-size:20px;font-weight:700;fill:#16212e;font-family:-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;}
+#lv1WhLayer .v-over{font-size:20px;font-weight:700;fill:#d92b3f;font-family:-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;}
 @media (max-width:1180px){
   #lv1WhLayer .wh-vol-grid{grid-template-columns:1fr;}
   #lv1WhLayer .wh-vol-r{border-left:none;padding-left:0;border-top:1px solid #eef2f6;padding-top:18px;}

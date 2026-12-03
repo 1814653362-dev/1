@@ -134,10 +134,11 @@ def section_svg():
     o.append(txt(lx, y_over + 4, f"超出 {OVER:.1f} 方", "v-over"))
     # 可存放上限（折线向下）
     o.append(line((ox + W, y_st), (lx - 26, y_st), "#ffffff", 1.2, .9, "4 3"))
-    o.append(line((lx - 26, y_st), (lx - 14, y_st + 34), "#9fadbb", 1.2, .9, "4 3"))
-    o.append(line((lx - 14, y_st + 34), (lx - 8, y_st + 34), "#9fadbb", 1.2, .9, "4 3"))
-    o.append(txt(lx, y_st + 38, f"可存放 {STORABLE:,.0f} 方", "v-side"))
-    o.append(txt(lx, y_st + 54, f"预留 {RES_TOTAL:,.0f} 方 · 打包 {RES_PACK:,.0f} 方 / 进货 {RES_BUY:,.0f} 方", "v-side2"))
+    o.append(line((lx - 26, y_st), (lx - 14, y_st + 48), "#9fadbb", 1.2, .9, "4 3"))
+    o.append(line((lx - 14, y_st + 48), (lx - 8, y_st + 48), "#9fadbb", 1.2, .9, "4 3"))
+    o.append(txt(lx, y_st + 52, f"可存放 {STORABLE:,.0f} 方", "v-side"))
+    # 2026-11-09 小丁：库容块搬进左半区窄栏后，副标签「预留 60 方 · 打包 30 / 进货 30」
+    # 与下方明细行重复、且缩到 7px 不可读 → 删掉，信息由下方明细承担
 
     return ('<svg viewBox="0 0 820 320" class="v-svg" role="img" '
             'aria-label="国内仓库库容剖面图">\n' + "\n".join(o) + '\n</svg>')

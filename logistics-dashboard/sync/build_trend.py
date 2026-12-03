@@ -43,6 +43,13 @@ AGE_FIELDS = ("inv_age_0_to_90_days", "inv_age_91_to_180_days",
               "inv_age_365_plus_days")
 AGE_MID = [45, 135, 225, 318, 400]      # 各档日龄中值
 
+# 与 build_wh_snapshot.py / build_age_spu.py 同一把尺子：只有「有库存动作」的行算数
+NZ_KEYS = ("total", "available_total", "afn_fulfillable_quantity", "afn_reserved_quantity",
+            "afn_unsellable_quantity", "reserved_customerorders", "quantity", "stock_up_num",
+            "afn_inbound_working_quantity", "afn_inbound_shipped_quantity",
+            "afn_inbound_receiving_quantity", "afn_researching_quantity",
+            "reserved_fc_transfers", "reserved_fc_processing")
+
 # 校准比例护栏：实测/推算 的比值超出这个区间就说明"账上这个 SPU 几乎没记录"，
 # 不能拿它去乘历史周（会造出假峰值），改用店级比例。
 RATIO_MAX = 10.0
@@ -156,8 +163,16 @@ def week_end(d):
 
 
 def load_measured(hist_dir):
-    """读 wh_hist/fba/*.json → {(sid, spu, 周结日): [8 个数]}
-    同一周有多个实测日时，取该周**最晚**的那天（同一天多店多 SPU 覆盖全）。"""
+    """实测锚点：读 wh_hist/fba/*.json → {(sid, spu, 周结日): [8 个数]}
+
+    同一周有多个实测日时，取该周**最晚**那天（同一天多店多 SPU 覆盖全）。
+
+    2026-11-02：archive_wh_snapshot.py 的口径已统一到与页面库龄条
+    （build_wh_snapshot.py / build_age_spu.py）完全一致 —— nzF 过滤 + SPU 键三级兜底
+    + Amazon.Found.* 归「无款号」。此前两把尺子不同，同一批货算出两个数，
+    trend 最新周与库龄条差 3~5 双/段。这里以归档快照文件为准即可
+    （每日链路 archive_wh_snapshot.py 先跑、build_trend.py 后跑）。
+    """
     meas, meas_day = {}, {}
     if not os.path.isdir(hist_dir):
         return meas
@@ -181,6 +196,7 @@ def load_measured(hist_dir):
                     meas_day[key] = d
                     meas[key] = [num(x) for x in v[:8]]
     return meas
+
 
 
 def main():
@@ -215,8 +231,8 @@ def main():
     # 校准会退化成店级兜底比例 → 比例被放大几千倍 → 早期周出现 10 万双这种假峰值。
     # 实测口径：每行取 (sku 或 msku) 的 '-' 首段。
     # 账里的 SKU 命名有两种（同一批货）：
-    #   部分店铺用 seller_sku，形如 SD-2302153-BK-P-Z-7（带 SD- 前缀）
-    #   sid=00001 用 sku，      形如 2302153-RD-S-Z-8.5
+    #   sid=6574 用 seller_sku，形如 SD-2302153-BK-P-Z-7（带 SD- 前缀）
+    #   sid=13120 用 sku，      形如 2302153-RD-S-Z-8.5
     # 所以这里登记**每个 SKU 字段** → SPU 键，账里用哪个字段名都能对上。
     sku2spu = {}
     for r in inv:
@@ -463,9 +479,16 @@ def main():
         # 实测周：直接落实测值（实测点优先）
         # 只给「分类账里有推算记录」的 SPU 落实测点：
         # 那些只有实测、没有推算的 SPU 没有 13 周序列的底子，不进产物（否则前端一片空）
-        for (sid, spu) in calc_weeks_of:
+        # 实测周：直接落实测值（实测点优先）
+        # 覆盖**所有**有实测的 SPU —— 包括「只有实测、分类账里没有推算记录」的
+        # （如 Amazon.Found.* 占位货归的「无款号」）。它们是真实库存，
+        # 不纳入则店级合计永远缺量、与库龄条对不上；这些 SPU 只有实测周有值，
+        # 其余周留 null（不插值、不补上期、不造数）。
+        for (sid, spu) in by_spu:
             for w in sorted(by_spu[(sid, spu)]):
                 mv = meas[(sid, spu, w)]
+                if (sid, spu, w) not in wk:
+                    wk[(sid, spu, w)] = {"sell": 0.0, "total": 0.0, "b": [0.0] * 5, "d": w}
                 if (sid, spu, w) not in wk:
                     wk[(sid, spu, w)] = {"sell": 0.0, "total": 0.0, "b": [0.0] * 5, "d": w}
                 sl = wk[(sid, spu, w)]

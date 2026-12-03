@@ -1,11 +1,15 @@
 # -*- coding: utf-8 -*-
 """从共享盘「发货记录.xlsx」构建 records.json 的 main 表
-主源：共享盘发货记录.xlsx（目录见 WB_SHARE_ROOT）（12 个月度 tab）
+主源：共享盘 \\Sd-fwq\\F\\物流部\\发货记录.xlsx（12 个月度 tab）
 补充：旧 records.json 的对账字段 + 送达日期 + 箱规字典（按款号学）
 输出：shandi-v5/records.json
 """
-import io, os, re, sys, json, zipfile, collections, datetime, argparse
+import io, os, re, sys, json, zipfile, collections, datetime, argparse, hashlib
 sys.stdout.reconfigure(encoding="utf-8")
+
+# 在途状态（2026-11-09 小丁定）：它们的「更新时间」只是最近一次编辑，不是送达时刻 → 不回填送达日期。
+IN_TRANSIT = {"INTRANSIT", "IN_TRANSIT", "SHIPPED", "WORKING"}
+  # 2026-11-10 小丁定：RECEIVING＝正在接收＝已到仓 → 要写送达时间，故不在在途集合内
 from xml.etree import ElementTree as ET
 
 BASE = os.path.dirname(os.path.abspath(__file__))
@@ -30,7 +34,7 @@ INHERIT_KEYS = ["货件状态", "物流状态", "入仓日期", "到港日期", 
 def ship_type_norm(raw):
     s = str(raw or "")
     if "空运" in s:
-        # 2026-11-03 用户：空运单独一类，不能跟海运（普船/快船）混算
+        # 2026-11-03 小丁：空运单独一类，不能跟海运（普船/快船）混算
         return "空运"
     if ("美森" in s) or ("快船" in s) or ("快线" in s):
         return "快船"
@@ -56,7 +60,11 @@ ALIAS = {
 REGION_VALS = {"美西", "美中", "美东", "美中北", "美中南", "美东南", "美西南", "美西北"}
 MONTH_NUM = {"1月": 1, "2月": 2, "3月": 3, "4月": 4, "5月": 5, "6月": 6,
              "7月": 7, "8月": 8, "9月": 9, "10月": 10, "11月": 11, "12月": 12}
-CUR_Y, CUR_M = 2026, 10      # 归档惯例：月份 > 当前月 → 上一年
+# 归档惯例：月份 > 当前月 → 上一年。
+# ⚠ 2026-11-08 修正：参考月原来硬编码 2026,10，跨月后 11 月 tab 被推成 2025-11
+#   （11.7/11.14 共 30 行错年份；报关单号 HZCY20261107001~004/20261114001 证明是 2026 年货）。
+#   参考月必须随时间推进，否则每年 11/12 月都会重犯。
+CUR_Y, CUR_M = datetime.date.today().year, datetime.date.today().month
 
 
 def col_index(ref):
@@ -190,6 +198,17 @@ def num(v):
     except Exception:
         return 0.0
 
+def _fee_filled(v):
+    """费用单元格是否「填了」（2026-11-23 小丁定）。
+
+    口径：主表单元格非空即算填了 —— **填 0 元也算填了**；
+    只有单元格是空（"" / None / 纯空白）才算「数据不完整」。
+    不能用 num() 判：num("") 与 num("0") 都返回 0.0，空和 0 会被混成一样。
+    """
+    if v is None:
+        return False
+    return str(v).strip() != ""
+
 
 def to_int(v):
     n = num(v)
@@ -204,9 +223,50 @@ def tokens(sku):
 def ym_of(sheet):
     m = MONTH_NUM.get(sheet)
     if not m:
+        # 带年份的 tab（如 "2025-11"）直接取其自身年月，不做"月份>当前月→上一年"的推断
+        m2 = re.match(r"^(\d{4})-(\d{1,2})$", str(sheet or "").strip())
+        if m2:
+            return int(m2.group(1)), int(m2.group(2))
         return None, None
     y = CUR_Y if m <= CUR_M else CUR_Y - 1
     return y, m
+
+
+def year_from_declaration(v):
+    """报关单号 → 年份。
+    命名 = 前缀 + 日期 + 3 位序号，日期有两种位数：
+      HZCY + yyyymmdd + 序号（11 位数字，如 HZCY20261107004）
+      HZCY + yymmdd   + 序号（ 9 位数字，如 HZCY260905002）
+      ZJSD + yymmdd   + 序号（ 9 位数字，如 ZJSD251227001）← 跨运通海外仓报关号
+      ZJSD + yyyymmdd + 序号（11 位数字，如 ZJSD20260117002）
+    ⚠ 必须按数字串的**长度**判定格式，不能贪心往里吃：
+      9 位串若按 YYYYMMDD 读，ds[4:6]/ds[6:8] 落在「日/序号」上，
+      例如 ZJSD251212010 会被读成 2512 年（序号 010、日 01 都算合法月日）。
+      所以长度 ≥11 才按 YYYYMMDD 读，正好 9 位才按 YYMMDD 读。
+    """
+    s = str(v or "").strip().upper()
+    m = re.search(r"(HZCY|ZJSD)(\d+)", s)
+    if not m:
+        return None
+    ds = m.group(2)
+
+    def _ok(mm, dd):
+        try:
+            return 1 <= int(mm) <= 12 and 1 <= int(dd) <= 31
+        except ValueError:
+            return False
+
+    if len(ds) >= 11 and _ok(ds[4:6], ds[6:8]):
+        return int(ds[:4])            # YYYYMMDD + 序号
+    if len(ds) == 9 and _ok(ds[2:4], ds[4:6]):
+        return 2000 + int(ds[:2])     # YYMMDD + 序号
+    return None
+
+
+def year_from_anydate(v):
+    """任意单元格里的 4 位年份（ISO/中文日期都行），取不到返回 None。"""
+    m = re.match(r"^(\d{4})", str(v or "").strip())
+    return int(m.group(1)) if m else None
 
 
 def d10_py(v):
@@ -292,6 +352,11 @@ def main():
     ap.add_argument("--lx-recv", default="",
                     help="领星「货件号→receiving_time」映射路径（data/lx_recv_time.json）；"
                          "用它回填主表「送达日期」空值，并写「仓库接收时间」列")
+    ap.add_argument("--wb-snapshot", default=os.path.join(BASE, "data", "records_wb_snapshot.json"),
+                    help="杉迪对账单侧 records 快照；其「时效天数」＝杉迪对账单口径。"
+                         "2026-11-11 小丁定：时效优先用它，对账单没有的才用主表送仓时间")
+    ap.add_argument("--no-wb", action="store_true",
+                    help="不取杉迪对账单时效天数（时效只用主表送仓时间）")
     ap.add_argument("--no-lx-recv", action="store_true",
                     help="不做系统侧回填：只用共享盘「送达时间」列 + 旧记录继承值。"
                          "2026-11-02 主管定：领星值已写回共享盘，共享盘是唯一事实源，"
@@ -325,7 +390,7 @@ def main():
         print("未找到领星快照，本次「货件状态」只用 WorkBuddy 继承值")
 
     # ---- 领星「仓库接收时间」映射（回填送达日期用）----
-    # 2026-11-02 用户提、主管定：领星货件转 RECEIVING 时记的时间 = receiving_time（仓库开始接收），
+    # 2026-11-02 小丁提、主管定：领星货件转 RECEIVING 时记的时间 = receiving_time（仓库开始接收），
     # 就是真正的到仓时刻；用它回填主表「送达日期」空值 + 新增「仓库接收时间」列。
     # ⚠ 不用 gmt_modified（「更新时间」列）：会被后续编辑刷新，且比 receiving_time 晚约 1 天。
     recv_map, recv_meta = {}, {}
@@ -349,16 +414,11 @@ def main():
                 print("  ⚠ 接收时间映射比领星快照旧（映射 %s < 快照 %s），按快照重建"
                       % (datetime.datetime.fromtimestamp(map_mt).strftime("%m-%d %H:%M"),
                          datetime.datetime.fromtimestamp(snap_mt).strftime("%m-%d %H:%M")))
-                recv_map = LXR.build_map(lx_path)
-                out = {"_meta": {"generatedAt": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-                                 "source": os.path.relpath(lx_path, BASE),
-                                 "sourceMtime": datetime.datetime.fromtimestamp(snap_mt).strftime("%Y-%m-%d %H:%M:%S"),
-                                 "shipments": len(recv_map),
-                                 "withReceivingTime": len([1 for v in recv_map.values() if v.get("receiving_time")]),
-                                 "field": "receiving_time（仓库开始接收时刻）；不用 gmt_modified（会被后续编辑刷新）"},
-                       "map": recv_map}
-                with io.open(recv_path, "w", encoding="utf-8") as fh:
-                    json.dump(out, fh, ensure_ascii=False)
+                # 用 LXR.rebuild（不是 build_map）：重建时保留已冻结的「状态翻转时刻」，
+                # 否则每次主表重建都会把 DELIVERED/CHECKED_IN 的送达时间刷成最近一次编辑时刻。
+                recv_map, _mm = LXR.rebuild(lx_path, recv_path)
+                print("  状态时间轴：沿用冻结 %d 个，新记翻转时刻 %d 个"
+                      % (_mm.get("statusTimeFrozen", 0), _mm.get("statusTimeNew", 0)))
             print("领星接收时间映射 %s：%d 个货件（有 receiving_time %d 个）"
                   % (os.path.relpath(recv_path, BASE), len(recv_map),
                      len([1 for v in recv_map.values() if v.get("receiving_time")])))
@@ -380,33 +440,6 @@ def main():
         sku_tbl = rec.get("sku", [])
         print("旧 records.json(%s): main %d / sku %d" % (os.path.basename(old_path), len(old_main), len(sku_tbl)))
 
-    # ---- SKU 备货明细：改用领星 item_list（2026-11-02 用户/主管定：SKU 明细换领星，切断 WorkBuddy 依赖）----
-    # 领星 shipmentList.item_list 就是「SKU × 货件」级明细（quantity_shipped = 已发货），
-    # 比 WorkBuddy 的 SKU 备货明细表更新及时、覆盖多。产物由 build_sku_from_lx.py 生成，
-    # 比领星快照旧就按快照重建（保证每天跟最新领星一致）。
-    sku_src = os.path.join(BASE, "data", "sku_from_lx.json")
-    if lx_path and os.path.exists(lx_path):
-        try:
-            if (not os.path.exists(sku_src)) or os.path.getmtime(sku_src) < os.path.getmtime(lx_path):
-                print("  ⚠ 领星 SKU 明细比领星快照旧 → 按快照重建")
-                import build_sku_from_lx as BSL
-                BSL.build(argparse.Namespace(
-                    lx=lx_path, records=old_path, out=sku_src,
-                    sku_index=os.path.join(BASE, "shandi-v5", "sku_index.json"),
-                    fba_sku_index=os.path.join(BASE, "shandi-v5", "fba_sku_index.json"),
-                    local_products=os.path.join(BASE, "wh_raw", "local_products.json"),
-                    fba_inventory=os.path.join(BASE, "wh_raw", "fba_inventory.json"),
-                    report=False))
-            if os.path.exists(sku_src):
-                d = json.load(io.open(sku_src, encoding="utf-8"))
-                rows = d.get("sku") or []
-                if rows:
-                    sku_tbl = rows
-                    print("SKU 备货明细换领星源：%d 行（%s）"
-                          % (len(rows), (d.get("_meta") or {}).get("generatedAt", "")))
-        except Exception as e:
-            print("  ⚠ 领星 SKU 明细不可用（%s），本次沿用旧 SKU 表" % e)
-
     spec_map = spec_by_spu(old_main)
     print("箱规字典: %d 个款号" % len(spec_map))
 
@@ -427,11 +460,46 @@ def main():
         cands = sorted(cands, key=lambda x: abs(num(x.get("件数")) - qty))
         return cands[0] if abs(num(cands[0].get("件数")) - qty) <= 1 else None
 
+    # ---- 杉迪对账单时效天数索引（2026-11-11 小丁定）----
+    # 杉迪对账单侧的「时效天数」＝货代/服务商给的官方时效；主表「送达日期」是我们自己回填的
+    # 送仓时间。两者口径不同（实测 836 行里 760 行数值不同，最大差 29 天），所以：
+    #   ① 优先用杉迪对账单的「时效天数」；
+    #   ② 对账单没有的，用主表送仓时间（送达日期）− 发货日期。
+    wb_by_key, wb_by_fba = {}, {}
+    wb_path = "" if args.no_wb else (args.wb_snapshot or "")
+    if wb_path and os.path.exists(wb_path):
+        try:
+            wbj = json.load(io.open(wb_path, encoding="utf-8"))
+            wmain = wbj.get("main", []) if isinstance(wbj, dict) else (wbj or [])
+            for _r in wmain:
+                _td = _r.get("时效天数")
+                if _td in (None, ""):
+                    continue
+                try:
+                    _d = int(round(float(_td)))
+                except Exception:
+                    continue
+                if _d < 0:
+                    continue
+                _f = str(_r.get("FBA货件号") or "").strip()
+                _s = str(_r.get("SKU") or "").strip()
+                if _f and _s:
+                    wb_by_key.setdefault((_f, _s), _d)
+                if _f:
+                    wb_by_fba.setdefault(_f, _d)
+            print("杉迪对账单时效天数: %d 行（货件级 %d）← %s"
+                  % (len(wb_by_key), len(wb_by_fba), os.path.basename(wb_path)))
+        except Exception as _e:
+            print("杉迪对账单快照读取失败(%s) → 时效退回主表送仓时间" % type(_e).__name__)
+    else:
+        print("杉迪对账单快照不可用 → 时效只用主表送仓时间")
+
     merged, n_dui, n_new = [], 0, 0
     lx_stat, lx_written, lx_reports = {}, [], []
     n_recv_filled, recv_kept, recv_filled = 0, 0, []
     n_transit_recalc, n_transit_dropped = 0, 0
     n_transit_invalid = 0
+    n_transit_wb = 0
     for name, hdr, recs in sheets:
         names = {}
         for ci, h in hdr.items():
@@ -467,14 +535,23 @@ def main():
             # 于是共享盘「1.10」被套成 2025-01-10，时效算出 400+ 天（领星收货在 2026-02/03，
             # 说明这批其实是 2026-01 发货）。现在 tab 认得月份就用 tab 年（11/12月=上一年，其余=今年），
             # 只有 tab 认不出月份时才用旧记录的年份。
-            if not y and o and o.get("发货日期"):
-                mm = re.match(r"^(\d{4})", str(o["发货日期"]))
-                if mm:
-                    y = int(mm.group(1))
-            ship = iso_date(g("date"), y, mth)
+            # 年份（2026-11-08 修正）：**证据优先**，tab 月份只做兜底。
+            # 报关单号 HZCY+日期+序号 自带年份（HZCY20261107004 → 2026），是最硬的证据；
+            # 其次是行内完整日期（送达时间/到港日期）；再次才是 tab 月份推的年；
+            # 最后是旧 records.json 继承的年份（年份标签 tab 走这条，行为保持不变）。
+            ry = y
+            if y:
+                ry = year_from_declaration(g("decl")) or y or year_from_anydate(g("arrive"))
+            else:
+                if o and o.get("发货日期"):
+                    mm = re.match(r"^(\d{4})", str(o["发货日期"]))
+                    if mm:
+                        y = int(mm.group(1))
+                ry = y
+            ship = iso_date(g("date"), ry, mth)
             arrive_raw = g("arrive")
-            arrive = iso_date(arrive_raw, y, mth)
-            # 送达日期（2026-11-02 用户定）：**共享盘新值优先**，旧 records.json 继承值兜底。
+            arrive = iso_date(arrive_raw, ry, mth)
+            # 送达日期（2026-11-02 小丁定）：**共享盘新值优先**，旧 records.json 继承值兜底。
             # 共享盘「送达时间」列(U) 已由领星 receiving_time 回填（仓库接收时刻），
             # 那是时效口径的新事实源；旧值优先会把刚写回去的领星值盖掉。
             # 继承的旧值若是平台 ISO 串（"YYYY-MM-DDTHH:MMZ"，平台把东八区零点存成 UTC），
@@ -534,21 +611,33 @@ def main():
                 "运营": g("owner"),
                 # 保险为可选附加项：金额计入总运费，但不作为「费用完整」的必需项
                 # （共享盘里绝大多数票没有保险，纳入必需项会导致全部票被判为未确认价格）
-                # 费用完整 = 共享盘里物流费/报关费/拖车费三项都有值；
+                # 费用完整 = 共享盘里物流费/报关费/拖车费三项**单元格非空**。
+                # 2026-11-23 小丁定：「只有主表单元格是空才判断为数据不完整；
+                # 主表费用是 0 元也算填了，不算不完整」。
+                # 之前用 num() 判，把「空」和「0 元」混成同一个 0.0 →
+                # 10 月（拖车费 126 行全是 0 元）整月被判不完整，
+                # 卡片①单箱运费测算 / ③时间范围平均运费 选 10 月必然空白。
+                # 现在按原始单元格字符串判空：g() 返回 "" 才是空，"0" 是填了。
                 # 若共享盘这三列整列为空（合并单元格未摊分到本票），则沿用旧记录的判定。
-                "费用完整": (bool(num(g("logi_fee")) and num(g("customs")) and num(g("cart")))
+                "费用完整": (_fee_filled(g("logi_fee")) and _fee_filled(g("customs"))
+                             and _fee_filled(g("cart"))
                              if _has_fee else bool((o or {}).get("费用完整"))),
                 # 共享盘「总费用」列是整块总值（早期月份合并单元格），与摊分后的分项不同源，
                 # 仅作留档，不参与总运费计算。
                 "共享盘总费用": num(g("total_fee")),
             }
-            # 时效天数 / 全程天数（2026-11-02 用户定：**按新的送达日期全部重算**）
-            # 原来是从旧 records.json 继承旧值、只在缺失时才算 —— 那是「人工/账单旧口径」，
-            # 共享盘「送达时间」列换成领星 receiving_time（仓库接收时刻）后必须全量重算，
-            # 否则页面功能③的时效（effTransit 优先读「时效天数」列）还是旧口径。
-            # 重算口径：发货日期 → 送达日期；任一缺失就没有时效，留空。
+            # 时效天数 / 全程天数
+            # 2026-11-02 小丁定：按主表送达日期重算（取代继承的人工旧值）。
+            # 2026-11-11 小丁定（**优先级倒回来**）：
+            #   ① 优先用杉迪对账单的「时效天数」（杉迪给的官方时效）
+            #   ② 对账单没有的，才用我们主表的送仓时间（送达日期）− 发货日期
+            #   ③ 都没有 → 留空。页面 effTransit 优先读本列，改这里即改页面时效。
             rec["时效天数"] = ""
             rec["全程天数"] = ""
+            _wb_days = wb_by_key.get((fba, sku))
+            if _wb_days is None:
+                _wb_days = wb_by_fba.get(fba)
+            _main_days = None
             if ship and deliver:
                 try:
                     a = datetime.date(*[int(x) for x in str(ship)[:10].split("-")])
@@ -559,13 +648,37 @@ def main():
                         # 的发货日期写成 2026-12-27），不落负时效，只记一笔留给源数据修正。
                         n_transit_invalid += 1
                     else:
-                        rec["时效天数"] = days
-                        rec["全程天数"] = days
-                        n_transit_recalc += 1
+                        _main_days = days
                 except Exception:
                     pass
+            # 2026-11-11 小丁定（**按月份分界的优先级**）：
+            #   · 发货月份 ≥ 2026-09 → 优先用我们主表的送仓时间（送达日期）−发货日期；
+            #     主表没有送仓时间时，才回落到杉迪对账单的「时效天数」。
+            #   · 发货月份 <  2026-09 → 优先用杉迪对账单的「时效天数」；
+            #     对账单没有时，才回落到主表送仓时间。
+            #   · 两边都没有 → 留空。
+            _ym = ym_of(name)
+            _main_first = (_ym is not None and _ym >= (CUR_Y, 9))
+            _pick, _src = None, ""
+            if _main_first:
+                if _main_days is not None:
+                    _pick, _src = _main_days, "main"
+                elif _wb_days is not None:
+                    _pick, _src = _wb_days, "wb"
+            else:
+                if _wb_days is not None:
+                    _pick, _src = _wb_days, "wb"
+                elif _main_days is not None:
+                    _pick, _src = _main_days, "main"
+            if _pick is not None:
+                rec["时效天数"] = _pick
+                rec["全程天数"] = _pick
+                if _src == "wb":
+                    n_transit_wb += 1
+                else:
+                    n_transit_recalc += 1
             elif (o or {}).get("时效天数") not in (None, ""):
-                # 没有新送达日期 → 旧值作废（口径要统一），但记一笔便于核对
+                # 两边都没有 → 旧值作废（口径要统一），但记一笔便于核对
                 n_transit_dropped += 1
             for dk in DKEYS:
                 rec[dk] = (o or {}).get(dk, "")
@@ -574,7 +687,7 @@ def main():
             for dk in INHERIT_KEYS:
                 rec[dk] = (o or {}).get(dk, "") or ""
             # ---- 领星状态直接覆盖「货件状态」 ----
-            # 用户 2026-10-30 口径：主表「货件状态」的事实源是领星 API 的 shipment_status，
+            # 小丁 2026-10-30 口径：主表「货件状态」的事实源是领星 API 的 shipment_status，
             # 不是 WorkBuddy（那边一周才同步一次）。所以继承值只是兜底，建表阶段用领星覆盖。
             # 判定规则照抄 lx_status.py（与 ex/1-main/.../lx_sync_status.py 同口径）：
             # 到仓=RECEIVING/CLOSED/DELIVERED；终止态不写只报；领星在途但超 60 天未更新=陈旧不写只报。
@@ -593,29 +706,70 @@ def main():
                 except Exception as e:
                     print("  ⚠ 单行领星对碰异常（跳过该行）：%s" % e)
             # ---- 领星「仓库接收时间」回填 ----
-            # 2026-11-02 用户提、主管定：领星 receiving_time = 仓库开始接收时刻 = 真正的到仓时间。
+            # 2026-11-02 小丁提、主管定：领星 receiving_time = 仓库开始接收时刻 = 真正的到仓时间。
             # 规则：① 「仓库接收时间」列一律写领星原值（有就写，没有就空）；
             #       ② 「送达日期」列**只填空值**，已有的人工/账单值一字不动（两套语义不同，
-            #          全量换不换等用户定）；新回填的值写成纯日期 YYYY-MM-DD。
+            #          全量换不换等小丁定）；新回填的值写成纯日期 YYYY-MM-DD。
             if recv_map:
                 rids = [x.strip().upper() for x in str(fba or "").split("&") if x.strip()]
                 rinfo = None
+                upd = ""
                 for rid in rids:
                     v = recv_map.get(rid)
-                    if v and v.get("receiving_time"):
+                    if not v:
+                        continue
+                    # 「仓库接收时间」列一律写领星原值（有就写，没有就空）——它只是留档。
+                    if str(v.get("receiving_time") or "").strip():
+                        rec["仓库接收时间"] = v["receiving_time"]
+                    # 送达日期取值（2026-11-10 小丁定，与写回计划同一口径）：
+                    #   · 有独立时间字段的状态用独立字段：RECEIVING→receiving_time
+                    #     （CLOSED 也只用 receiving_time，不用 closed_time —— 2026-11-10 小丁定）
+                    #   · 没有独立字段的状态（CHECKED_IN/DELIVERED）用**状态翻转那刻的更新时间**
+                    #     （已冻结在 status_time，不会被后续编辑刷新）
+                    #   · 在途（WORKING/IN_TRANSIT/SHIPPED）与已取消（CANCELLED）不更新
+                    st = str(v.get("shipment_status") or "").upper()
+                    if st in IN_TRANSIT or st == "CANCELLED":
+                        continue
+                    rd0 = str(v.get("receiving_time") or "").strip()
+                    cd0 = str(v.get("closed_time") or "").strip()
+                    fl0 = str(v.get("status_time") or "").strip()
+                    if st == "RECEIVING":
+                        # 2026-11-10 小丁定：正在接收＝已到仓 → 写送达日期，但只用真正的到仓时刻；
+                        # 没有收货时间就等领星给到，不能拿更新时间顶（那是编辑时刻）。
+                        if len(rd0) >= 10 and rd0[4] == "-":
+                            rinfo = v
+                            upd = rd0
+                            break
+                        continue
+                    if st in ("DELIVERED", "CHECKED_IN"):
+                        # check in / delivered 领星没有独立时间字段 → 用状态翻转时刻的更新时间
+                        if len(fl0) >= 10 and fl0[4] == "-":
+                            rinfo = v
+                            upd = fl0
+                            break
+                        u = str(v.get("gmt_modified") or "").strip()
+                        if len(u) >= 10 and u[4] == "-":
+                            rinfo = v
+                            upd = u
+                            break
+                        continue
+                    # CLOSED 等终态：只用仓库开始接收 receiving_time
+                    # （2026-11-10 小丁定：不用 closed_time，收货时间没有就等领星给到）
+                    if len(rd0) >= 10 and rd0[4] == "-":
                         rinfo = v
+                        upd = rd0
                         break
+                    continue
                 if rinfo:
-                    rec["仓库接收时间"] = rinfo["receiving_time"]
                     if not str(rec.get("送达日期") or "").strip():
-                        rd = str(rinfo["receiving_time"])[:10]
+                        rd = upd[:10]
                         if len(rd) == 10:
                             rec["送达日期"] = rd
                             n_recv_filled += 1
                             recv_filled.append({
                                 "FBA货件号": fba, "SKU": sku,
                                 "送达日期": rd,
-                                "仓库接收时间": rinfo["receiving_time"],
+                                "仓库接收时间": rec.get("仓库接收时间", ""),
                                 "货件状态": rec.get("货件状态"),
                                 "月份": name,
                             })
@@ -624,7 +778,7 @@ def main():
                     else:
                         recv_kept += 1
                 else:
-                    rec["仓库接收时间"] = ""
+                    rec["仓库接收时间"] = rec.get("仓库接收时间", "")
             else:
                 rec["仓库接收时间"] = ""
             if o and any(rec.get(dk) not in (None, "") for dk in DKEYS):
@@ -632,6 +786,66 @@ def main():
             else:
                 n_new += 1
             merged.append(rec)
+
+    # ★ 2026-11-05 修正：SKU 明细重建必须按「本轮共享盘主表」的 FBA 号做 join。
+    #   原来传的是旧 records.json（本轮主表还没写盘），共享盘新增的批次会被整批丢掉
+    #   （11-05 00:19 那轮就丢了 10-31 批次 38 票 / 1,869 行 SKU 明细 → 10-31 批次在途/备货明细消失）。
+    _join_path = os.path.join(BASE, "data", "_sku_join_main.json")
+    io.open(_join_path, "w", encoding="utf-8").write(json.dumps({"main": merged}, ensure_ascii=False))
+    # ---- SKU 备货明细：改用领星 item_list（2026-11-02 小丁/主管定：SKU 明细换领星，切断 WorkBuddy 依赖）----
+    # 领星 shipmentList.item_list 就是「SKU × 货件」级明细（quantity_shipped = 已发货），
+    # 比 WorkBuddy 的 SKU 备货明细表更新及时、覆盖多。产物由 build_sku_from_lx.py 生成，
+    # 比领星快照旧就按快照重建（保证每天跟最新领星一致）。
+    sku_src = os.path.join(BASE, "data", "sku_from_lx.json")
+    if lx_path and os.path.exists(lx_path):
+        try:
+            if (not os.path.exists(sku_src)) or os.path.getmtime(sku_src) < os.path.getmtime(lx_path):
+                print("  ⚠ 领星 SKU 明细比领星快照旧 → 按快照重建")
+                import build_sku_from_lx as BSL
+                BSL.build(argparse.Namespace(
+                    lx=lx_path, records=_join_path, out=sku_src,
+                    sku_index=os.path.join(BASE, "shandi-v5", "sku_index.json"),
+                    fba_sku_index=os.path.join(BASE, "shandi-v5", "fba_sku_index.json"),
+                    local_products=os.path.join(BASE, "wh_raw", "local_products.json"),
+                    fba_inventory=os.path.join(BASE, "wh_raw", "fba_inventory.json"),
+                    report=False))
+            if os.path.exists(sku_src):
+                d = json.load(io.open(sku_src, encoding="utf-8"))
+                rows = d.get("sku") or []
+                if rows:
+                    sku_tbl = rows
+                    print("SKU 备货明细换领星源：%d 行（%s）"
+                          % (len(rows), (d.get("_meta") or {}).get("generatedAt", "")))
+        except Exception as e:
+            print("  ⚠ 领星 SKU 明细不可用（%s），本次沿用旧 SKU 表" % e)
+
+    try:
+        os.remove(_join_path)
+    except Exception:
+        pass
+    # ---------- _id 唯一性兜底（2026-11-23 主管修）----------
+    # 页面 SDK 拿每行 _id 当翻页游标：新行继承不到 _id 就是空串 →
+    # 游标一空分页当场停在第一页 → 主表只加载 200 行 → 9 月整月（在途 40 票）
+    # 在页面上消失（11-23 实测：页面在途 188 票/19,093 件 = 主表前 200 行；全量应为 249 票/24,669 件）。
+    # 这里给缺失/重复的 _id 补一个稳定唯一值（哈希 月份|FBA货件号|SKU）。
+    _seen_ids = set()
+    _fixed_ids = 0
+    for _r in merged:
+        _id = _r.get("_id")
+        _blank = (_id is None) or (isinstance(_id, str) and not _id.strip())
+        if _blank or _id in _seen_ids:
+            _base = "%s|%s|%s" % (_r.get("月份") or "", _r.get("FBA货件号") or "", _r.get("SKU") or "")
+            _h = "sd-" + hashlib.sha1(_base.encode("utf-8")).hexdigest()[:16]
+            _id = _h
+            _n = 1
+            while _id in _seen_ids:
+                _id = "%s-%d" % (_h, _n)
+                _n += 1
+            _r["_id"] = _id
+            _fixed_ids += 1
+        _seen_ids.add(_id)
+    if _fixed_ids:
+        print("  _id 兜底：补齐/去重 %d 行（主表共 %d 行）" % (_fixed_ids, len(merged)))
 
     out = {"main": merged, "sku": sku_tbl,
            "_meta": {"fetchedAt": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),

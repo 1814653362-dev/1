@@ -1,7 +1,41 @@
 ﻿param([string]$AsOf)
 $ErrorActionPreference = 'Stop'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-$APP_ID = $env:LX_APP_ID; $APP_SECRET = $env:LX_APP_SECRET; $BASE='https://openapi.lingxing.com'
+$BASE='https://openapi.lingxing.com'
+# ==== ENV-CRED-BEGIN ====
+# ★ 2026-11-25 凭据去明文（主管派单）：appId/appSecret 不再硬编码在脚本里。
+#   取值优先级：① 进程环境变量 LX_APP_ID / LX_APP_SECRET
+#              ② 本地 .env.local（LINGXING_APP_ID / LINGXING_APP_SECRET）：
+#                 D:\丁志浩minimax\杉迪物流系统\.env.local
+#                 D:\丁志浩minimax\供应链工厂送货仓库收货\.env.local
+#   两个来源都取不到 → 明确报错退出（绝不用空值继续调业务接口）。
+$script:LxCredEnvFiles = @(
+    'D:\丁志浩minimax\杉迪物流系统\.env.local',
+    'D:\丁志浩minimax\供应链工厂送货仓库收货\.env.local'
+)
+function Get-LxCredential {
+    $id = $env:LX_APP_ID
+    $sec = $env:LX_APP_SECRET
+    if ($id -and $sec) { return @{ AppId = $id; AppSecret = $sec; Source = 'env:LX_APP_ID/LX_APP_SECRET' } }
+    foreach ($f in $script:LxCredEnvFiles) {
+        if (-not (Test-Path -LiteralPath $f)) { continue }
+        $map = @{}
+        foreach ($line in [System.IO.File]::ReadAllLines($f, [System.Text.Encoding]::UTF8)) {
+            $s = $line.Trim()
+            if (-not $s -or $s.StartsWith('#') -or (-not $s.Contains('='))) { continue }
+            $kv = $s -split '=', 2
+            $map[$kv[0].Trim()] = $kv[1].Trim().Trim('"').Trim("'")
+        }
+        $i = $map['LINGXING_APP_ID']
+        $sc = $map['LINGXING_APP_SECRET']
+        if ($i -and $sc -and -not $i.StartsWith('__') -and -not $sc.StartsWith('__')) {
+            return @{ AppId = $i; AppSecret = $sc; Source = ('env-file:' + $f) }
+        }
+    }
+    return $null
+}
+# ==== ENV-CRED-END ====
+
 function Get-Md5Upper([string]$s){$m=[System.Security.Cryptography.MD5]::Create();(($m.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($s))|ForEach-Object{$_.ToString('x2')}) -join '').ToUpper()}
 function Get-AesEcbBase64([string]$p,[string]$k){$a=[System.Security.Cryptography.Aes]::Create();$a.Mode='ECB';$a.Padding='PKCS7';$a.Key=[System.Text.Encoding]::UTF8.GetBytes($k);$e=$a.CreateEncryptor();$d=[System.Text.Encoding]::UTF8.GetBytes($p);[Convert]::ToBase64String($e.TransformFinalBlock($d,0,$d.Length))}
 function Get-LxToken{$b='appId='+[uri]::EscapeDataString($APP_ID)+'&appSecret='+[uri]::EscapeDataString($APP_SECRET);(Invoke-RestMethod -Uri ($BASE+'/api/auth-server/oauth/access-token') -Method Post -Body $b -ContentType 'application/x-www-form-urlencoded' -TimeoutSec 30).data.access_token}
@@ -23,10 +57,15 @@ function Invoke-Lx3([string]$token,[string]$epPath,[string[]]$sellerIds,[hashtab
   if($null -eq $r){ return @{code=103;message='请求过于频繁，重试 4 次仍失败'} }
   Start-Sleep -Milliseconds 200; return $r
 }
+$cred = Get-LxCredential
+if (-not $cred) {
+  Write-Host '[MISSING_CREDENTIALS] 缺少领星凭据：请设置 LX_APP_ID / LX_APP_SECRET 或 .env.local'
+  exit 4
+}
+$APP_ID = $cred.AppId; $APP_SECRET = $cred.AppSecret
+Write-Host ('[credential] 领星凭据来源: ' + $cred.Source)
 $token=Get-LxToken
-# 领星店铺 ID（sellerId）列表：从环境变量读取，逗号分隔。取不到时退化为占位值。
-$SELL_RAW = if ($env:LX_SELLER_IDS) { $env:LX_SELLER_IDS } else { 'SELLER_ID_PLACEHOLDER,SELLER_ID_PLACEHOLDER,SELLER_ID_PLACEHOLDER,SELLER_ID_PLACEHOLDER,SELLER_ID_PLACEHOLDER,SELLER_ID_PLACEHOLDER' }
-$SELL = @($SELL_RAW -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+$SELL=@('A3PJ8DYS5ONTBE','A2WDCNHDA20LWO','A2VK2I8AIPUSCG','A2L8B6PJBXKCX0','A26E7UWKVZTJF4','A10IXXN9OB1NY4')
 $EP='/cost/center/ods/summary/query'
 $OUTDIR=Join-Path $PSScriptRoot 'wh_raw'
 

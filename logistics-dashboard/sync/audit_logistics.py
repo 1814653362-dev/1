@@ -9,12 +9,12 @@
   ② 待同步（源比站新：站侧构建时间早于源更新时间，且全部差异行都是单向「站空→源有值」）—— 不算系统异常，退出码 0，报告单列待同步行数
   ③ 源数据质量缺口（源=站，但字段之间互相矛盾，如总运费空缺、日期异常）—— 计数并给样例，不判系统失败
 
-待同步口径（2026-10-30 主管-主管裁决，别自创）：
+待同步口径（2026-10-30 主管-小天裁决，别自创）：
   · 判「待同步」要同时满足：① 站侧 records.json 的 _meta.fetchedAt 早于源数据更新时间
     （--src-updated-at，即共享盘发货记录.xlsx 的最后修改时间）② 全部行级差异都是
     「站侧空 → 源侧有值」，没有任何反向（站有值、源没有）或同期变化（两边都非空但值不同）。
   · 出现反向差异 / 方向混杂 / 站侧构建时间不早于源更新时间 → 一律算系统异常（退出码 2）。
-  · 防掩盖：同一批差异连续两轮都判待同步 → 第二轮起按系统异常报，提示刷新链路可能没跑或没生效；
+  · 防掩盖：同一批差异连续两轮都判待同步 → 看站侧构建时间有没有推进；推进了＝00:00 刷新链路跑过、源又被改也算正常待同步；没推进＝刷新链路坏了，第二轮起按系统异常报（2026-11-03 主管改口径，实现见下方判定段）；
     轮次记在 --state 指定的文件（默认 workspace\audit_sync_state.json），不碰 audit_plan.py 的抽检规则。
 
 页面口径依据（物流功能卡片）：
@@ -43,7 +43,7 @@ MAIN_FIELDS = [
     ("对账合计", "对账合计"), ("对账差异", "对账差异"), ("费用完整", "费用完整"), ("月份", "月份"),
 ]
 SKU_FIELDS = [("SKU", "SKU"), ("品名", "品名"), ("已发货", "已发货"), ("货件单号", "货件单号")]
-# ---- 派生字段（2026-11-02 用户提、主管定）----
+# ---- 派生字段（2026-11-02 小丁提、主管定）----
 # 「送达日期」现在会由领星 receiving_time（仓库开始接收时刻）回填空值，
 # 「仓库接收时间」列是领星 receiving_time 原值。两者在源侧（共享盘发货记录）没有对应值，
 # 抽检是拿共享盘当源做逐字段比对 → 这两个字段必然源≠站，天天误报「系统异常」。
@@ -84,6 +84,99 @@ def cmp_field(a, b):
     return str(a if a is not None else "") == str(b if b is not None else "")
 
 
+# ---------- 旧值快照（2026-11-03 主管裁决：判「待同步」的第 ③ 条证据） ----------
+# 站侧 records.json 是某个时点从共享盘主表构建出来的。共享盘之后被人工改过，
+# 站侧就还握着「改前的旧值」—— 这类差异不是页面算错，是站比源旧。
+# 要证明「站确实持旧值」，必须有一份「改前」的源快照：站值 == 该快照里的旧值。
+# 快照来源：① 每轮抽检开跑前保存的 data\shipments_share.snap-*.xlsx（上一版源）
+#          ② 写回共享盘前的备份 data\shipments_share.orig-*.xlsx
+SNAPSHOT_GLOBS = ["shipments_share.snap-*.xlsx", "shipments_share.orig-*.xlsx"]
+SNAP_NUM_FIELDS = ["件数", "总运费", "物流费", "报关费", "保险", "拖车费", "单价",
+                   "计费重量", "货拉拉费"]
+
+
+def _share_fba_sums(path):
+    """读共享盘主表副本 → 按货件号汇总数值字段（跨 sheet 合并）。"""
+    import openpyxl
+    out = collections.defaultdict(dict)
+    wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
+    for sn in wb.sheetnames:
+        ws = wb[sn]
+        rows = list(ws.iter_rows(values_only=True))
+        if not rows:
+            continue
+        hdr = [str(c or "").strip() for c in rows[0]]
+        if "FBA货件号" not in hdr or "件数" not in hdr:
+            continue
+        i_fba = hdr.index("FBA货件号")
+        idx = dict((f, hdr.index(f)) for f in SNAP_NUM_FIELDS if f in hdr)
+        for r in rows[1:]:
+            fba = str(r[i_fba] or "").strip()
+            if not fba:
+                continue
+            d = out[fba]
+            for f, i in idx.items():
+                if r[i] in (None, ""):
+                    continue
+                try:
+                    v = float(r[i])
+                except Exception:
+                    continue
+                d[f] = d.get(f, 0.0) + v
+    return out
+
+
+def load_old_snapshots():
+    """列出候选「改前」源快照（新→旧）：①每轮抽检开跑前存下的上一版源 ②写回共享盘前的备份。"""
+    import glob as _glob
+    data_dir = os.path.join(WS, "data")
+    cands = []
+    for g in SNAPSHOT_GLOBS:
+        for p in _glob.glob(os.path.join(data_dir, g)):
+            try:
+                mt = os.path.getmtime(p)
+            except OSError:
+                continue
+            cands.append((mt, p))
+    cands.sort(reverse=True)
+    return cands
+
+
+_SNAP_CACHE = {}
+
+
+def snapshot_values(path):
+    """读一份快照 → {fba: {field: 值}}（带缓存）。"""
+    if path in _SNAP_CACHE:
+        return _SNAP_CACHE[path]
+    try:
+        vals = _share_fba_sums(path)
+    except Exception as e:
+        sys.stderr.write("[snapshot] 读旧值快照失败 %s：%s\n" % (path, e))
+        vals = {}
+    _SNAP_CACHE[path] = vals
+    return vals
+
+
+def fba_field_sums(rows):
+    """按货件号汇总数值字段：{fba: {field: {"sum":x, "has":bool}}}"""
+    out = collections.defaultdict(dict)
+    for r in rows:
+        fba = str(r.get("FBA货件号") or "").strip()
+        if not fba:
+            continue
+        d = out[fba]
+        for f in SNAP_NUM_FIELDS:
+            v = num(r.get(f))
+            if v is None:
+                continue
+            cur = d.setdefault(f, {"sum": 0.0, "has": False})
+            cur["sum"] += v
+            cur["has"] = True
+    return out
+
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--src", required=True, help="回源快照 records.json 路径")
@@ -94,7 +187,7 @@ def main():
                          "用于判定「源比站新」。WorkBuddy 回源只有抓取时刻（恒为当前），拿它当判据会让"
                          "「站侧早于源」永真、真回归反而判不出来，故不采用")
     ap.add_argument("--state", default=os.path.join(WS, "audit_sync_state.json"),
-                    help="防掩盖状态文件（连续两轮待同步 → 第二轮起判系统异常）")
+                    help="防掩盖状态文件（连续两轮待同步 → 看站侧构建时间有没有推进，没推进第二轮起判系统异常）")
     ap.add_argument("--degraded", action="store_true",
                     help="本次回源降级（WorkBuddy 拉不到、用本地快照）："
                          "WorkBuddy 补充字段与站侧同源，不可独立核验，差异不计系统异常")
@@ -113,7 +206,7 @@ def main():
     s_main, s_sku = src.get("main") or [], src.get("sku") or []
     y_main, y_sku = sysd.get("main") or [], sysd.get("sku") or []
 
-    # ---------- SKU 备货明细换领星源（2026-11-02 用户/主管定）----------
+    # ---------- SKU 备货明细换领星源（2026-11-02 小丁/主管定）----------
     # 站侧 SKU 表 = 领星 shipmentList.item_list；源侧（WorkBuddy 回源）的 SKU 表是另一套数据，
     # 口径与覆盖都不同（领星多 3 万多双、多覆盖 800 多个货件），两者无法逐条核验。
     # 处理：SKU 表的行数 / 逐条差异 / 批次源站对账一律「只报不判」，不计系统异常。
@@ -123,7 +216,7 @@ def main():
               "（与站侧同源或口径不同，均不可逐条独立核验）→ SKU 表相关差异只报不判"
               % (len(y_sku), len(s_sku)))
 
-    # ---------- 回源降级标记（2026-11-02 用户定） ----------
+    # ---------- 回源降级标记（2026-11-02 小丁定） ----------
     # WorkBuddy 拉不到时 refresh_data.ps1 降级用本地快照。此时 WorkBuddy 补充字段
     # （SKU表 / 对账字段 / 送达日期 / 时效天数 / 箱规 / 货件状态等继承字段）
     # 在「源侧」和「站侧」同源 —— 不可独立核验，不能假装核过、也不能当成系统异常。
@@ -188,7 +281,7 @@ def main():
             or abs(aq - bq) > 0.01 or abs(af - bf) > 1 or sreg != yreg:
         sync_bad.append(("src", "全量级：行数/件数合计/总运费合计/地区分布 源≠站"))
 
-    # ---------- A2 地区标签分布 + 未映射标签告警（2026-10-30 用户要求） ----------
+    # ---------- A2 地区标签分布 + 未映射标签告警（2026-10-30 小丁要求） ----------
     # 归属规则（页面统一口径）：前缀归属——美西*→美西、美东*→美东、美中*→美中；
     # 空值与其余标签→未知。凡「既非空、又不在美西/美东/美中及其子标签里」的标签，
     # 计入源数据质量缺口；空值标签单独算「地区为空」一类计数，不与未知标签混为一类。
@@ -338,6 +431,40 @@ def main():
                 print("   例：%s | %s | %s | 站=%s → 源=%s" % (k, label, kind, b, a))
                 shown += 1
 
+    # ---------- A3b FBA 级差异扫描（按货件号归并） ----------
+    # _id 对不上的行（源快照的 _id 继承自旧 WB 记录）比不到，「件数」这类差异会整个漏掉
+    # （2026-11-03 就是这样：站 192/124 双 vs 源 176/120 双，行级扫描一条没抓到，
+    #  只有全量合计差 20 双才暴露）。这里按 FBA货件号把两边归并后逐字段比：
+    #   站空→源有值=正向 / 站有值→源空=反向 / 双边都有但数值不同=同期。
+    # 2026-11-03 主管裁决：同期差异在满足三条件时也可判「待同步」（源改了站没刷新）。
+    print("\n[A3b FBA 级差异扫描（按货件号归并）]")
+    s_fba = fba_field_sums(s_main)
+    y_fba = fba_field_sums(y_main)
+    fba_diffs = []
+    for fba in sorted(set(s_fba) & set(y_fba)):
+        for f in SNAP_NUM_FIELDS:
+            a = s_fba[fba].get(f)
+            b = y_fba[fba].get(f)
+            if a is None and b is None:
+                continue
+            if a is None or b is None:
+                fba_diffs.append({"fba": fba, "field": f,
+                                  "kind": "正向" if a is not None else "反向",
+                                  "src": a["sum"] if a else None,
+                                  "st": b["sum"] if b else None})
+            elif abs(a["sum"] - b["sum"]) > 0.01:
+                fba_diffs.append({"fba": fba, "field": f, "kind": "同期",
+                                  "src": a["sum"], "st": b["sum"]})
+    n_fb_fwd = sum(1 for d in fba_diffs if d["kind"] == "正向")
+    n_fb_bwd = sum(1 for d in fba_diffs if d["kind"] == "反向")
+    n_fb_chg = sum(1 for d in fba_diffs if d["kind"] == "同期")
+    print("  差异 %d 处 → 正向 %d / 反向 %d / 同期 %d"
+          "（正向=站空→源有值，反向=站有值→源空，同期=双边都有但数值不同）"
+          % (len(fba_diffs), n_fb_fwd, n_fb_bwd, n_fb_chg))
+    for d in fba_diffs[:5]:
+        print("   例：%s | %s | %s | 站=%s → 源=%s"
+              % (d["fba"], d["field"], d["kind"], d["st"], d["src"]))
+
     # ---------- C 派生级（按页面真实算法） ----------
     priced = [r for r in y_main if num(r.get("总运费")) is not None]
     unpriced = [r for r in y_main if num(r.get("总运费")) is None]
@@ -461,7 +588,7 @@ def main():
         for item in lst:
             print("   例：%s | %s" % (k, item))
 
-    # ---------- E 三个关联功能核对（2026-10-30 用户点名：必须每次都对） ----------
+    # ---------- E 三个关联功能核对（2026-10-30 小丁点名：必须每次都对） ----------
     # ① SKU成本统计 ② 时间范围平均运费（按地区）③ SKU批次在途（备货联动）
     # 三层比对：页面真值（跑 index.html 原 JS）vs 站侧独立复算 vs 源侧独立复算
     e_bad = []          # (kind, 描述)；real=页面/算法算错（真异常），src=源站复算差（可能待同步）
@@ -470,7 +597,7 @@ def main():
         e_bad.append(("real", "核对模块不可用：audit_features.py 导入失败"))
 
     if AF is not None:
-        # 口径说明（2026-10-30 用户定）：
+        # 口径说明（2026-10-30 小丁定）：
         #   页面口径（page）—— 镜像 index.html 当前的地区映射，用于「页面真值 vs 复算」查页面算错
         #   统一口径（prefix）—— 前缀归属（美西*/美东*/美中*），源复算一律用这套
         # 若页面仍是精确匹配（page_mode=exact），两套口径的差异是映射未同步，不算系统异常。
@@ -621,6 +748,9 @@ def main():
         bat_sys_pf = AF.build_batches(y_sku, sys_recs_pf, page_const=pc)    # 统一前缀口径
         bat_src = AF.build_batches(s_sku, src_recs, page_const=pc)          # 源侧统一前缀口径
         js_b = {(b["batch"]): b for b in ((truth_b or {}).get("batches") or [])}
+        if truth_b is None:
+            # 页面真值跑不起来时不能当「一致」——原来这里 js_tot=None → ok_js=True，等于静默通过
+            e_bad.append(("real", "③ SKU批次在途：页面真值不可用（本项未核，不得按一致处理）"))
         tot_sys = sum(b["total"] for b in bat_sys["batches"])
         arr_sys = sum(b["arrived"] for b in bat_sys["batches"])
         tot_pf = sum(b["total"] for b in bat_sys_pf["batches"])
@@ -679,7 +809,7 @@ def main():
     for k, v in e_quality.items():
         quality[k] = quality.get(k, 0) + v
 
-    # ---------- F 站侧自洽护栏（2026-10-30 用户要求：源站同时坏也要能报出来） ----------
+    # ---------- F 站侧自洽护栏（2026-10-30 小丁要求：源站同时坏也要能报出来） ----------
     # 这两条不看「源≠站」，只看站上数据自身的完整性/可用性：
     # 护栏 A：records.json 主表关键字段完整性（货件状态等非空记录数掉到 0 或异常低）
     # 护栏 B：页面「全部在途（主表实时）」可用性（在途票数/地区分布/平均运费三地区）
@@ -754,66 +884,148 @@ def main():
     else:
         print("  [F] 两条护栏均通过")
 
-# ---------- 判定：系统异常 vs 待同步（2026-10-30 主管-主管裁决） ----------
+# ---------- 判定：系统异常 vs 待同步（2026-11-03 主管升级：待同步扩到「双边都非空但数值不同」） ----------
     real_bad = [m for k, m in sync_bad if k == "real"]
     src_bad = [m for k, m in sync_bad if k == "src"]
     n_diff_rows = len(a3_rows)
+    n_diff_fba = len(fba_diffs)
     site_at = str((sysd.get("_meta") or {}).get("fetchedAt") or "")
+    if not site_at:
+        try:
+            site_at = datetime.datetime.fromtimestamp(os.path.getmtime(args.sys)).strftime("%Y-%m-%d %H:%M:%S")
+        except Exception:
+            site_at = ""
     src_at = str(args.src_updated_at or "")
     site_older = False
-    if site_at and src_at:
+    site_ts = None
+    if site_at:
         try:
-            site_older = (datetime.datetime.strptime(site_at[:19], "%Y-%m-%d %H:%M:%S")
-                          < datetime.datetime.strptime(src_at[:19], "%Y-%m-%d %H:%M:%S"))
+            site_dt = datetime.datetime.strptime(site_at[:19], "%Y-%m-%d %H:%M:%S")
+            site_ts = site_dt.timestamp()
+            if src_at:
+                site_older = site_dt < datetime.datetime.strptime(src_at[:19], "%Y-%m-%d %H:%M:%S")
         except Exception:
             site_older = False
     print("\n[G 源站时点判定]")
     print("  站侧构建时间(_meta.fetchedAt) = %s | 源数据更新时间 = %s | 站侧更旧 = %s"
           % (site_at or "(未知)", src_at or "(未提供)", "是" if site_older else "否"))
 
+    # 行级 + FBA 级差异合起来的方向统计
+    n_fwd = n_fwd + n_fb_fwd
+    n_bwd = n_bwd + n_fb_bwd
+    n_chg = n_chg + n_fb_chg
+    n_diff_total = n_diff_rows + n_diff_fba
+
+    # ---------- 第③条证据：旧值快照（证明站确实还持「改前旧值」） ----------
+    snap_cands = load_old_snapshots()
+    used_snaps = {}
+    if snap_cands:
+        print("  旧值快照候选 %d 份：%s"
+              % (len(snap_cands),
+                 "、".join(os.path.basename(p) for _mt, p in snap_cands[:3])))
+    else:
+        print("  旧值快照 = 未找到 → 判定第③条放行，差异标注「未用快照验证」")
+    snap_unverified = 0     # 快照里没有该行/该字段 → 放行但标注
+    snap_fail = []          # 站值既不等于旧值 → 站可能算错 → 不能判待同步
+    for d in fba_diffs:
+        stv = d["st"]
+        old_hits = []        # 候选快照里该行该字段的值
+        for mt, p in snap_cands:
+            v = (snapshot_values(p).get(d["fba"]) or {}).get(d["field"])
+            if v is not None:
+                old_hits.append((p, v))
+        if not old_hits:
+            snap_unverified += 1
+            continue
+        if stv is None:
+            snap_unverified += 1
+            continue
+        hit = next(((p, v) for p, v in old_hits if abs(v - stv) <= 0.01), None)
+        if hit is None:
+            # 快照里有这个字段，但都不等于站值 → 站既不是旧值也不是源现值 → 不判待同步
+            snap_fail.append(d)
+        else:
+            used_snaps[hit[0]] = used_snaps.get(hit[0], 0) + 1
+    if used_snaps:
+        for p, n in sorted(used_snaps.items(), key=lambda kv: -kv[1]):
+            print("  ✓ 快照验证通过 %d 处：%s"
+                  % (n, os.path.basename(p)))
+    if snap_fail:
+        print("  快照验证不通过 %d 处（站值既不是改前旧值、也不是源现值）" % len(snap_fail))
+        for d in snap_fail[:3]:
+            old = None
+            for mt, p in snap_cands:
+                v = (snapshot_values(p).get(d["fba"]) or {}).get(d["field"])
+                if v is not None:
+                    old = v
+                    break
+            print("     · %s | %s | 站=%s，旧值=%s，源=%s" % (d["fba"], d["field"], d["st"], old, d["src"]))
+    if snap_unverified:
+        print("  未用快照验证 %d 处（快照里没有这些行/字段 → 放行）" % snap_unverified)
+
     pending = False
     pend_reason = ""
     if real_bad:
         pend_reason = "存在真系统异常（页面算错 / 护栏不过），与时点差无关"
-    elif n_diff_rows:
-        if n_bwd or n_chg:
-            pend_reason = ("存在反向差异 %d 处 / 同期变化 %d 处 → 站上有而源没有，属真回归"
-                           % (n_bwd, n_chg))
-        elif not src_at:
+    elif n_bwd:
+        pend_reason = ("存在反向差异 %d 处（站有值→源空）→ 真回归，按系统异常处理" % n_bwd)
+    elif n_diff_total:
+        if not src_at:
             pend_reason = "未提供源更新时间(--src-updated-at)，无法证明「源比站新」→ 按系统异常处理"
-        elif site_older:
-            pending = True
-            pend_reason = ("站侧构建时间早于源更新时间，且全部 %d 行差异都是单向「站空→源有值」"
-                           % n_diff_rows)
-        else:
+        elif not site_older:
             pend_reason = "站侧构建时间不早于源更新时间（刷新时源数据已在，却没落上线）→ 真回归"
+        elif snap_fail:
+            pend_reason = ("有 %d 处站值既不等于旧值也不等于源现值（不像「源改了站没刷新」）"
+                           "→ 按系统异常处理" % len(snap_fail))
+        else:
+            pending = True
+            if used_snaps and not snap_unverified:
+                pend_reason = ("站侧构建时间(%s)早于源更新时间(%s)、无反向差异、"
+                               "旧值快照证明站仍持改前旧值" % (site_at, src_at))
+            else:
+                pend_reason = ("站侧构建时间(%s)早于源更新时间(%s)、无反向差异、"
+                               "但有 %d 处未用快照验证（放行）" % (site_at, src_at, snap_unverified))
     elif src_bad:
         pend_reason = "派生层源站不一致但无行级差异线索 → 按系统异常处理"
 
-    # 防掩盖：同一批差异连续两轮都判待同步 → 第二轮起按系统异常报
+    # 防掩盖：连续两轮待同步 → 看站侧构建时间有没有推进（2026-11-03 主管改口径）
+    #   推进了 = 00:00 刷新链路跑过，源又被改也算正常待同步
+    #   没推进 = 刷新链路坏了 → 按系统异常报
     sig = ""
-    if a3_rows:
+    if n_diff_total:
         sig = hashlib.sha1("\n".join(sorted(
-            "%s|%s|%s" % (k, x[0], x[1]) for k, lst in a3_rows.items() for x in lst)
-        ).encode("utf-8")).hexdigest()
-    st = {"pending_sig": "", "pending_rounds": 0}
+            ["%s|%s|%s" % (k, x[0], x[1]) for k, lst in a3_rows.items() for x in lst]
+            + ["%s|%s|%s" % (d["fba"], d["field"], d["kind"]) for d in fba_diffs]
+        )).encode("utf-8")).hexdigest()
+    st = {"pending_sig": "", "pending_rounds": 0, "site_at": ""}
     if os.path.exists(args.state):
         try:
             st = json.load(io.open(args.state, encoding="utf-8"))
         except Exception:
-            st = {"pending_sig": "", "pending_rounds": 0}
+            st = {"pending_sig": "", "pending_rounds": 0, "site_at": ""}
+    prev_site_at = str(st.get("site_at") or "")
     rounds = 0
     if pending:
         rounds = (int(st.get("pending_rounds") or 0) + 1) if st.get("pending_sig") == sig else 1
         if rounds >= 2:
-            real_bad.append("连续 %d 轮抽检都判「待同步」（同一批差异未消），刷新链路可能没跑或没生效" % rounds)
-            pending = False
-            pend_reason = "连续两轮待同步 → 升级为系统异常"
+            advanced = False
+            if prev_site_at and site_at:
+                try:
+                    advanced = (datetime.datetime.strptime(site_at[:19], "%Y-%m-%d %H:%M:%S")
+                                > datetime.datetime.strptime(prev_site_at[:19], "%Y-%m-%d %H:%M:%S"))
+                except Exception:
+                    advanced = False
+            if not advanced:
+                real_bad.append("连续 %d 轮抽检都判「待同步」且站侧构建时间未推进（仍为 %s）"
+                                "→ 刷新链路可能没跑或没生效" % (rounds, site_at or "(未知)"))
+                pending = False
+                pend_reason = "连续两轮待同步且站侧构建时间未推进 → 升级为系统异常"
+            else:
+                pend_reason += ("；站侧构建时间已推进（%s → %s），刷新链路正常，源被再次修改"
+                                % (prev_site_at, site_at))
     now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    if rounds:
-        st = {"pending_sig": sig, "pending_rounds": rounds, "updatedAt": now_str}
-    else:
-        st = {"pending_sig": "", "pending_rounds": 0, "updatedAt": now_str}
+    st = {"pending_sig": sig if pending else "", "pending_rounds": rounds,
+          "site_at": site_at, "updatedAt": now_str}
     try:
         with io.open(args.state, "w", encoding="utf-8") as fh:
             json.dump(st, fh, ensure_ascii=False)
@@ -822,12 +1034,17 @@ def main():
 
     if pending:
         sys_ex = 0
-        pend_rows = n_diff_rows
+        pend_rows = n_diff_total
     else:
         sys_ex = len(real_bad) + len(src_bad)
         pend_rows = 0
+        if n_diff_total:
+            # 行级/FBA 级差异本身也要在异常清单里出现（否则只报一个汇总条目，定位不到行）
+            for d in fba_diffs[:10]:
+                real_bad.append("货件级差异：%s | %s | %s（站=%s → 源=%s）"
+                                % (d["fba"], d["field"], d["kind"], d["st"], d["src"]))
 
-    print("\n结论：系统异常 %d 处 | 待同步 %d 行 | 源数据质量缺口 %d 类"
+    print("\n结论：系统异常 %d 处 | 待同步 %d 处 | 源数据质量缺口 %d 类"
           % (sys_ex, pend_rows, len(quality)))
     if DERIVED:
         print("   派生字段 %s：源侧（共享盘）无对应值，比对必不一致 → 差异 %d 处只报不判"
@@ -842,19 +1059,26 @@ def main():
         for _k, m in unverif[:8]:
             print("     - %s" % m)
     if pending:
-        print("   待同步 %d 行（源比站新，等下一次刷新覆盖）：%s" % (pend_rows, pend_reason))
+        print("   待同步 %d 处（站比源旧，00:00 刷新后归零）：%s" % (pend_rows, pend_reason))
+        if n_diff_fba:
+            print("     货件级（%d 处）：" % n_diff_fba)
+            for d in fba_diffs[:6]:
+                print("       · %s | %s | %s | 站=%s → 源=%s"
+                      % (d["fba"], d["field"], d["kind"], d["st"], d["src"]))
         shown = 0
         for k, lst in a3_rows.items():
             for label, kind, a, b in lst:
                 if shown >= 2:
                     break
-                print("   例：%s | %s | 站=%s → 源=%s" % (k, label, b, a))
+                print("   行级例：%s | %s | 站=%s → 源=%s" % (k, label, b, a))
                 shown += 1
+        if snap_unverified:
+            print("     ⚠ 其中 %d 处未用快照验证（快照里没有对应行/字段）" % snap_unverified)
         return 0
     if sys_ex:
         for s in (real_bad + src_bad)[:10]:
             print("   异常：%s" % s)
-        if pend_reason and n_diff_rows:
+        if pend_reason and (n_diff_rows or n_diff_fba):
             print("   判定依据：%s" % pend_reason)
         return 2
     print("同步链路无差异（抽检主表 %d 条 + SKU 表 %d 条，字段全一致）" % (len(picks), len(picks)))
