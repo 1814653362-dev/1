@@ -95,3 +95,16 @@ logistics-dashboard/
 - 本仓库不含任何私密凭据；真实密钥与数据库 ID 已替换为环境变量占位。
 - 看板的实时数据由 WorkBuddy 资料库提供，不随本仓库分发。
 - 运费、时效口径由数据拥有者维护，fork 后请按你的实际业务校准。
+
+---
+
+## plan2 补丁并入记录
+
+`sync/patch_plan2_*.py` 是物流看板「计划板块」的幂等注入补丁（锚点缺失即 MISS 退出 0，不影响夜链），随夜链 `inject_batch.py` 的 `b6a` 组执行。
+
+| 补丁 | 并入日期 | 作用 |
+|---|---|---|
+| `patch_plan2_r54_arr6guard.py`（r54） | 2026-12-14 | 时效模块把 `__tmPushPast` 暴露到 `window`，plan2 的 `arr6NoLate` 改用本作用域函数 + `window.__landDays/__landDelay`，修掉整层 `ReferenceError: addDaysStr is not defined`（点店铺胶囊 / 搜索不响应） |
+| `patch_plan2_localwh_age_export.py`（r55） | 2026-12-14 | 国内仓库龄明细卡加「导出」，复用页面内 `makeExcel`；卡头其它元素与关闭按钮不动 |
+
+> r53 系列（`r53_intday` / `r53_safety` / `r53_sku_hist` / `r53_sku_link`）及其余 plan2 补丁尚未纳入本仓。
