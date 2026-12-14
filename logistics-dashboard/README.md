@@ -104,7 +104,11 @@ logistics-dashboard/
 
 | 补丁 | 并入日期 | 作用 |
 |---|---|---|
+| `patch_plan2_r53_intday.py`（r53） | 2026-12-11 | 预测日销 / SKU 列表日销统一取整（四舍五入） |
+| `patch_plan2_r53_safety.py`（r53） | 2026-12-11 | 库存安全线（海运时效 × 预测日销）紫色虚线、跌破安全线的发运/下单日橙线、断货日只认「不含逾期重推」的库存线 |
+| `patch_plan2_r53_sku_hist.py`（r53） | 2026-12-11 | SKU 视图 X 起点收到 −30 天，历史段读 SKU 日末台账 window.__P2SKUHIST |
+| `patch_plan2_r53_sku_link.py`（r53） | 2026-12-11 | 物流卡片⑥ SKU 名可点，跳到计划板块该 SKU 的预测视图 |
 | `patch_plan2_r54_arr6guard.py`（r54） | 2026-12-14 | 时效模块把 `__tmPushPast` 暴露到 `window`，plan2 的 `arr6NoLate` 改用本作用域函数 + `window.__landDays/__landDelay`，修掉整层 `ReferenceError: addDaysStr is not defined`（点店铺胶囊 / 搜索不响应） |
 | `patch_plan2_localwh_age_export.py`（r55） | 2026-12-14 | 国内仓库龄明细卡加「导出」，复用页面内 `makeExcel`；卡头其它元素与关闭按钮不动 |
 
-> r53 系列（`r53_intday` / `r53_safety` / `r53_sku_hist` / `r53_sku_link`）及其余 plan2 补丁尚未纳入本仓。
+> 更早的 plan2 补丁（`patch_plan2_r2` / `r23_master` / `band3` / `fcst` / `visual`）尚未纳入本仓。
