@@ -24,7 +24,10 @@ import os
 import sys
 from collections import defaultdict
 
-sys.stdout.reconfigure(encoding="utf-8")
+try:
+    sys.stdout.reconfigure(encoding="utf-8")   # 宿主 python3.6 没有这个 API，容器里才有
+except AttributeError:
+    pass
 BASE = os.path.dirname(os.path.abspath(__file__))
 INV = os.path.join(BASE, "wh_raw", "fba_inventory.json")
 OUTDIR = os.path.join(BASE, "wh_hist", "fba")
@@ -48,18 +51,15 @@ def num(v):
         return 0.0
 
 
-def main():
+def main(date_str=None, outdir=None):
     rows = json.load(io.open(INV, encoding="utf-8"))["rows"]
     agg = defaultdict(lambda: defaultdict(lambda: [0.0] * 8))
+    allkeys = set()          # 全量（店铺, 款号），含库存全为 0 的款号
     n_skip_nz = 0
     n_skip_spu = 0
     n_nosku = 0
     for r in rows:
-        # ① 与库龄条同一把尺子：有库存动作的行才算数
-        if not any(num(r.get(k)) > 0 for k in NZ_KEYS):
-            n_skip_nz += 1
-            continue
-        # ② SPU 键三级兜底：sku → msku → seller_sku
+        # ② SPU 键三级兜底：sku → msku → seller_sku（先解析款号，再判库存动作）
         sku = str(r.get("sku") or "").strip()
         if not sku:
             sku = str(r.get("msku") or "").strip()
@@ -72,27 +72,102 @@ def main():
         # ③ 亚马逊占位货归「无款号」（与 build_age_spu.py 一致）
         if not spu or spu.upper().startswith("AMAZON.FOUND"):
             spu = "无款号"
+        # 2026-12-09 主管定：全量归档 —— 没有库存动作的款号也登记成 0，
+        # 否则款号一卖空就从快照里消失，页面那条「实际库存」线从此断掉（391 个款号只剩 85 个）。
+        allkeys.add((str(r.get("sid")), spu))
+        # ① 与库龄条同一把尺子：有库存动作的行才算数（0 库存行只登记款号、不加任何数）
+        if not any(num(r.get(k)) > 0 for k in NZ_KEYS):
+            n_skip_nz += 1
+            continue
         a = agg[str(r.get("sid"))][spu]
         a[0] += num(r.get("afn_fulfillable_quantity"))          # 可售
         a[1] += num(r.get("total"))                             # 总库存
         for i, f in enumerate(AGE_FIELDS):
             a[3 + i] += num(r.get(f))
         a[2] = a[6] + a[7]                                     # 老库龄 271+
+    for sid, spu in allkeys:
+        agg[sid].setdefault(spu, [0.0] * 8)
     shops = {}
     for sid, d in agg.items():
         shops[sid] = {spu: [round(x, 1) for x in v] for spu, v in d.items()}
 
-    today = datetime.date.today().isoformat()
-    if not os.path.isdir(OUTDIR):
-        os.makedirs(OUTDIR)
-    path = os.path.join(OUTDIR, today + ".json")
+    # 2026-12-09 数据维护：允许调用方指定数据日与输出目录（日终 23:59 快照用），
+    # 不带参数时行为与原来完全一致（夜链 01:30 归档当天）。
+    today = date_str or datetime.date.today().isoformat()
+    out = outdir or OUTDIR
+    if not os.path.isdir(out):
+        os.makedirs(out)
+    path = os.path.join(out, today + ".json")
     io.open(path, "w", encoding="utf-8").write(
         json.dumps({"date": today, "shops": shops}, ensure_ascii=False, separators=(",", ":")))
     n = sum(len(v) for v in shops.values())
-    old = len([f for f in os.listdir(OUTDIR) if f.endswith(".json")])
-    print("归档 %s：%d 店 / %d 个 SPU → %s（已有 %d 份快照）"
+    old = len([f for f in os.listdir(out) if f.endswith(".json")])
+    print("归档 %s：%d 店 / %d 个 SPU（全量，含 0 库存款号）→ %s（已有 %d 份快照）"
           % (today, len(shops), n, os.path.basename(path), old))
-    print("   过滤无库存动作行 %d 行 / 无任何 SKU 标识 %d 行" % (n_skip_nz, n_nosku))
+    print("   零库存行只登记款号：%d 行 / 无任何 SKU 标识 %d 行" % (n_skip_nz, n_nosku))
+    return 0
+
+
+SKU_OUTDIR = os.path.join(BASE, "wh_hist", "fba", "eod_sku")
+
+
+def main_sku(date_str=None, outdir=None):
+    """2026-12-15 小丁定：同一次抓取、同一个 fba_inventory.json 里派生 SKU 级明细，
+    另存 wh_hist/fba/eod_sku/<日期>.json —— 不碰 eod/ 里已有的 SPU 级文件、不再打第二遍领星接口。
+
+    输出：{"date":"...","shops":{sid:{SPU:{SKU:[可售,总双数,老库龄,0-90,91-180,181-270,271-365,365+]}}}}
+      · 8 个指标的顺序与口径与 SPU 级完全一致（同一把尺子：NZ_KEYS 过滤 + AGE_FIELDS 累加）
+      · SKU 键＝完整 sku（三级兜底 sku → msku → seller_sku），与页面 __P2FCSKU 的键同格式
+      · 全量登记：零库存 SKU 也写 [0]*8，否则 SKU 一卖空就从历史里消失、页面那条线断掉
+    """
+    rows = json.load(io.open(INV, encoding="utf-8"))["rows"]
+    agg = defaultdict(lambda: defaultdict(lambda: defaultdict(lambda: [0.0] * 8)))
+    allkeys = set()
+    n_skip_nz = 0
+    n_nosku = 0
+    for r in rows:
+        sku = str(r.get("sku") or "").strip()
+        if not sku:
+            sku = str(r.get("msku") or "").strip()
+        if not sku:
+            sku = str(r.get("seller_sku") or "").strip()
+        if not sku:
+            n_nosku += 1
+            continue
+        spu = sku.split("-")[0]
+        if not spu or spu.upper().startswith("AMAZON.FOUND"):
+            spu = "无款号"
+        sid = str(r.get("sid"))
+        allkeys.add((sid, spu, sku))
+        if not any(num(r.get(k)) > 0 for k in NZ_KEYS):
+            n_skip_nz += 1
+            continue
+        a = agg[sid][spu][sku]
+        a[0] += num(r.get("afn_fulfillable_quantity"))          # 可售（页面实际库存线取 [0]）
+        a[1] += num(r.get("total"))                             # 总库存
+        for i, f in enumerate(AGE_FIELDS):
+            a[3 + i] += num(r.get(f))
+        a[2] = a[6] + a[7]                                     # 老库龄 271+
+    for sid, spu, sku in sorted(allkeys):
+        agg[sid][spu].setdefault(sku, [0.0] * 8)
+    shops = {}
+    for sid, spu_map in agg.items():
+        shops[sid] = {spu: {sku: [round(x, 1) for x in v] for sku, v in sku_map.items()}
+                      for spu, sku_map in spu_map.items()}
+
+    today = date_str or datetime.date.today().isoformat()
+    out = outdir or SKU_OUTDIR
+    if not os.path.isdir(out):
+        os.makedirs(out)
+    path = os.path.join(out, today + ".json")
+    io.open(path, "w", encoding="utf-8").write(
+        json.dumps({"date": today, "shops": shops}, ensure_ascii=False, separators=(",", ":")))
+    n_sku = sum(len(s) for m in shops.values() for s in m.values())
+    n_spu = sum(len(m) for m in shops.values())
+    old = len([f for f in os.listdir(out) if f.endswith(".json")])
+    print("SKU 归档 %s：%d 店 / %d 个 SPU / %d 个 SKU（全量）→ %s（已有 %d 份）"
+          % (today, len(shops), n_spu, n_sku, os.path.basename(path), old))
+    print("   零库存行只登记 SKU：%d 行 / 无任何 SKU 标识 %d 行" % (n_skip_nz, n_nosku))
     return 0
 
 
